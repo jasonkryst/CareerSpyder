@@ -2,7 +2,7 @@
 
 A walkthrough of CareerSpyder's web UI, plus example configuration values
 for every source type. For architecture and full configuration reference,
-see [README.md](../README.md).
+see [architecture.md](architecture.md) and [configuration.md](configuration.md).
 
 ## Getting started
 

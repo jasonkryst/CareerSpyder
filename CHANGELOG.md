@@ -5,6 +5,12 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [2.4.5] — 2026-12-10
+
+### Changed
+
+- **The README is split into focused docs.** `README.md` now covers what CareerSpyder is, its features, a quick start, and an index of the documentation. The reference material moved, otherwise unchanged, into `docs/configuration.md` (environment variables, source fields, secrets), `docs/deployment.md` (images, compose files, backups, reverse proxy, password reset), `docs/web-ui.md` (per-page reference), `docs/architecture.md` (components and project layout) and `docs/development.md` (local setup, tests, CI). The scripted password-reset example, previously mangled into a comment, is now a runnable command.
+
 ## [2.4.4] — 2026-12-10
 
 ### Changed
