@@ -54,7 +54,7 @@ RUN for attempt in 1 2 3; do \
 # bind-mounted ./config and ./data to this uid/gid on every start (so
 # mismatched host ownership never breaks a deploy), then drops the actual
 # server process to it via setpriv. Runs as non-root per ROADMAP's "Docker
-# image hardening" item -- see README's Docker section.
+# image hardening" item -- see docs/deployment.md.
 RUN groupadd --gid 1000 app \
     && useradd --uid 1000 --gid app --home-dir /app --no-create-home app \
     && mkdir -p /app/config /app/data \

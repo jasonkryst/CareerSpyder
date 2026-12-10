@@ -1,7 +1,10 @@
 # AGENTS.md
 
 Instructions for AI coding agents working in this repository. See
-[README.md](README.md) for user-facing docs, [ROADMAP.md](ROADMAP.md) for
+[README.md](README.md) for user-facing docs (its reference sections live
+in `docs/configuration.md`, `docs/deployment.md`, `docs/web-ui.md`,
+`docs/architecture.md` and `docs/development.md` — update those, not the
+README, when behavior they describe changes), [ROADMAP.md](ROADMAP.md) for
 known gaps, [docs/issue-tiers.md](docs/issue-tiers.md) for the ranked list
 of open GitHub issues, and [CHANGELOG.md](CHANGELOG.md) for what's shipped.
 
