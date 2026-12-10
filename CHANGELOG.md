@@ -5,6 +5,12 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [2.4.4] — 2026-12-10
+
+### Changed
+
+- **Dependency updates.** Minimum versions raised for FastAPI (0.165.0), pydantic (2.14.4) and python-multipart (0.0.34), and for the dev tools ruff (0.17.6) and PyYAML (6.0.4). The Docker base image moves to the latest `python:3.14-slim` digest, and the CodeQL actions (`init`, `analyze`, `upload-sarif`) to v4.39.5 together. Combines Dependabot PRs #300–#304 and #308–#311.
+
 ## [2.4.3] — 2026-11-19
 
 ### Changed
