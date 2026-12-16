@@ -30,7 +30,7 @@ dev = [
     "ruff>=0.17.6",
     "mypy>=2.4.1",
     "pip-audit>=2.10.1",
-    "pytest-postgresql>=10.0.0",
+    "pytest-postgresql>=11.0.0",
     "pyyaml>=6.0.4",  # tests/test_ci_workflows.py parses .github YAML
 ]
 
