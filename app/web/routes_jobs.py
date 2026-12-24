@@ -27,6 +27,8 @@ PAGE_SIZE = 25
 # so they get a per-user limit (#329) on top of the geocoder's global pacing.
 LOCATION_OVERRIDE_LIMIT, LOCATION_OVERRIDE_WINDOW_S = 30, 600
 MAX_LOCATION_LENGTH = 200
+MAX_NOTES_LENGTH = 5000
+MAX_DUPLICATE_OF_LENGTH = 500
 
 
 def _age_days(first_seen_at: str, removed_at: str | None) -> int:
@@ -347,6 +349,8 @@ async def update_job_duplicate(
 
     if not key:
         raise HTTPException(status_code=400, detail="Missing job key")
+    if duplicate_of is not None and len(duplicate_of) > MAX_DUPLICATE_OF_LENGTH:
+        raise HTTPException(status_code=400, detail="Duplicate reference is too long")
 
     with request.app.state.pool.connection() as conn:
         try:
@@ -378,6 +382,8 @@ async def update_job_notes(
     if not key:
         raise HTTPException(status_code=400, detail="Missing job key")
     notes = _form_str(form, "notes")
+    if len(notes) > MAX_NOTES_LENGTH:
+        raise HTTPException(status_code=400, detail=f"Notes can be at most {MAX_NOTES_LENGTH} characters.")
     try:
         with request.app.state.pool.connection() as conn:
             db.set_job_notes(conn, current_user["id"], key, notes)

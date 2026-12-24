@@ -466,3 +466,85 @@ def test_diff_import_existing_source_missing_from_file_is_not_reported():
     result = config.diff_import([old], [])
 
     assert result == {"added": [], "updated": [], "unchanged": []}
+
+
+# ---------------------------------------------------------------------------
+# #333 — stored-value validation
+# ---------------------------------------------------------------------------
+
+import re as _re  # noqa: E402
+
+import pytest as _pytest  # noqa: E402
+from pydantic import TypeAdapter as _TA  # noqa: E402
+from pydantic import ValidationError as _VE  # noqa: E402
+
+from app.config import FindlySource as _Findly  # noqa: E402
+from app.config import SourceConfig as _SC  # noqa: E402
+
+_ID_RE = _re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def _findly(url):
+    return _Findly(type="findly", name="F", org_id="1", career_site_url=url)
+
+
+@_pytest.mark.parametrize("bad", [
+    "javascript:alert(document.domain)", "JaVaScRiPt:alert(1)", "data:text/html,x",
+    "careers.example.com", "ftp://careers.example.com",
+])
+def test_findly_career_site_url_must_be_http(bad):
+    with _pytest.raises(_VE):
+        _findly(bad)
+
+
+def test_findly_career_site_url_accepts_https():
+    assert _findly("https://careers.aah.org").career_site_url == "https://careers.aah.org"
+
+
+@_pytest.mark.parametrize("good", ["abc123def456", "my-source_1", "A" * 64])
+def test_valid_source_ids_are_kept(good):
+    src = _TA(_SC).validate_python({"type": "greenhouse", "id": good, "name": "G", "board_token": "g"})
+    assert src.id == good
+
+
+@_pytest.mark.parametrize("bad", [
+    "../../users/x/deactivate", "a/b", "id with spaces", "x" * 65, "", "<script>", "a?b=c", "café",
+])
+def test_invalid_source_ids_are_replaced_with_a_fresh_one(bad):
+    src = _TA(_SC).validate_python({"type": "greenhouse", "id": bad, "name": "G", "board_token": "g"})
+    assert src.id != bad
+    assert _ID_RE.match(src.id)
+
+
+@_pytest.mark.parametrize("field,value", [
+    ("name", "n" * 201),
+    ("company", "c" * 201),
+    ("include_keywords", ["k"] * 201),
+    ("exclude_keywords", ["k" * 201]),
+    ("board_token", "b" * 201),
+])
+def test_oversized_source_fields_are_rejected(field, value):
+    data = {"type": "greenhouse", "name": "G", "board_token": "g", field: value}
+    with _pytest.raises(_VE):
+        _TA(_SC).validate_python(data)
+
+
+def test_oversized_url_is_rejected():
+    with _pytest.raises(_VE):
+        _TA(_SC).validate_python({"type": "linkedin", "name": "L", "url": "https://x.example/" + "a" * 2100})
+
+
+def test_oversized_selector_is_rejected():
+    with _pytest.raises(_VE):
+        _TA(_SC).validate_python({
+            "type": "generic_html", "name": "G", "url": "https://x.example/",
+            "selectors": {"job_card": "." + "a" * 1001, "title": "h2", "link": "a"},
+        })
+
+
+def test_fields_at_their_limits_are_accepted():
+    src = _TA(_SC).validate_python({
+        "type": "greenhouse", "name": "n" * 200, "company": "c" * 200, "board_token": "b" * 200,
+        "include_keywords": ["k" * 200] * 200,
+    })
+    assert len(src.name) == 200

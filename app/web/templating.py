@@ -13,12 +13,16 @@ from pathlib import Path
 from fastapi.templating import Jinja2Templates
 
 from app.security import password_policy as _password_policy
+from app.textutils import safe_url_scheme
 from app.web.query_params import query_url, sort_url
 from app.web.timeago import timeago as _timeago_fn
 from app.web.whats_new import whats_new_html as _whats_new_html
 
 templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 templates.env.filters["timeago"] = _timeago_fn
+# Autoescaping doesn't stop a javascript: URL in an href (#333); every
+# external link goes through this, whatever its caller vetted.
+templates.env.filters["safe_href"] = safe_url_scheme
 _app_version = version("careerspyder")
 templates.env.globals["app_name"] = "CareerSpyder"
 templates.env.globals["app_version"] = _app_version
