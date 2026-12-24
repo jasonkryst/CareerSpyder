@@ -36,7 +36,20 @@ docker exec -t careerspyder-postgres-1 \
   pg_dump -U careerspyder careerspyder > careerspyder.sql
 ```
 
-Exposed port: `32600` (mapped to the container's internal port 8080).
+Exposed port: `32600` (mapped to the container's internal port 8080),
+published on **`127.0.0.1` by default** so the plain-HTTP port isn't
+reachable from the LAN around the proxy's TLS. Set `BIND_ADDRESS` to change
+that (see below). `POSTGRES_PASSWORD` is required: compose refuses to start
+without it.
+
+### Container hardening
+
+Both compose files run the app container with `no-new-privileges`, all
+Linux capabilities dropped except the five the entrypoint needs to `chown`
+`/app/config` and drop to uid 1000 (`CHOWN`, `DAC_OVERRIDE`, `FOWNER`,
+`SETUID`, `SETGID`; the server itself ends with none), a memory limit
+(`MEM_LIMIT`, default `2g`) and a 512-process limit. Portainer stacks pick
+these up from the compose file; re-paste it after upgrading to 2.5.0.
 
 ## Behind a reverse proxy
 
@@ -59,6 +72,23 @@ address and is never used. If the app logs `X-Forwarded-For received from
 <ip>, which is not in TRUSTED_PROXIES`, add that `<ip>` (or its network).
 `TRUSTED_PROXIES` must also be listed under `environment:` in your compose
 file (both shipped compose files already pass it through).
+
+### Where the proxy runs
+
+- **Same Docker host as the app** (NPM in the same Portainer environment):
+  keep the default `BIND_ADDRESS=127.0.0.1`, or better, put NPM and
+  CareerSpyder on a shared Docker network and point NPM at
+  `careerspyder:8080`, with no published port needed.
+- **Another host** (NPM in its own LXC or VM): set `BIND_ADDRESS` to this
+  host's LAN IP (or `0.0.0.0`), point NPM at `http://<host-ip>:32600`, and
+  allow port 32600 only from NPM's IP in the Proxmox firewall.
+
+Either way, set `PUBLIC_BASE_URL` to the `https://` address NPM serves.
+`ALLOWED_HOSTS` then defaults to that host (plus `localhost` for the
+healthcheck), so requests that skip the proxy or forge `Host` get a 400.
+Narrow `TRUSTED_PROXIES` to NPM's own address once you know it. The app
+sends `Strict-Transport-Security` on `https://` installs; enabling HSTS in
+NPM's SSL tab as well is harmless.
 
 ## Resetting a password without email
 

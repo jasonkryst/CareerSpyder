@@ -27,8 +27,20 @@ It is **not** designed for open-internet self-registration.
   required — the app refuses to start without one). Session cookies are
   `HttpOnly`, `SameSite=Lax`, and `Secure` when `PUBLIC_BASE_URL` starts
   with `https://`.
-- Password changes and role changes revoke all of the affected user's
-  sessions immediately.
+- **Sessions are also recorded server-side** (`user_sessions`, migration
+  `0009`, #326). The cookie carries a random session id that must match a
+  live row, so:
+  - signing out deletes the row, and a copied cookie stops working at once;
+  - **Settings → Account → Sign out of all other devices** ends every other
+    session and keeps the current one;
+  - the 7-day lifetime is enforced from the row's creation time, not just
+    the cookie's own expiry;
+  - an optional idle timeout, `SESSION_IDLE_HOURS`, ends sessions unused
+    for that long (off by default).
+  Each sign-in issues a fresh id; cookies from before 2.5.0 carry none and
+  are signed out once.
+- Password changes, password resets, deactivation and role changes revoke
+  all of the affected user's sessions immediately.
 - The post-login `next` redirect (`app/web/routes_auth.py::_safe_next`)
   only follows a rooted same-site path. Absolute and scheme-only URLs,
   protocol-relative `//host`, backslashes (which browsers read as `/`), and
@@ -84,14 +96,27 @@ it**, so existing passwords keep working.
 |----------|---------|
 | `SECRET_KEY` | Signs session cookies and password-reset links. Must be ≥ 32 random characters. Generate with: `python -c "import secrets; print(secrets.token_hex(32))"` |
 | `PUBLIC_BASE_URL` | The site's canonical HTTPS URL. Enables `Secure` session cookies, and is used for invite/reset links. |
-| `ALLOWED_HOSTS` | Comma-separated hostnames the app will serve (e.g. `jobs.example.com,localhost`). Include `localhost` so Docker's healthcheck keeps working. When unset, all hosts are accepted. |
+| `ALLOWED_HOSTS` | Comma-separated hostnames the app will serve (e.g. `jobs.example.com,localhost`). When unset, it defaults to `PUBLIC_BASE_URL`'s host plus `localhost` and `127.0.0.1` (for the healthcheck), so a request for the bare IP or a forged `Host` gets a 400. Only with neither set are all hosts accepted. |
 | `TRUSTED_PROXIES` | Recommended behind a reverse proxy: comma-separated proxy IPs or CIDR ranges (e.g. `172.16.0.0/12`) whose forwarded-for headers the rate limiter trusts (see [Rate limiting](#rate-limiting)). |
 
 ### Rate limiting
 
 Login, registration, account recovery, and password reset are rate-limited
 per client IP; **Run now**, URL checks, test emails, and password changes
-are rate-limited per user. Limits are in-memory (per process). Behind a
+are rate-limited per user. Since 2.5.0 (#325, #329, #331):
+
+- **Per account, too.** Failed sign-ins are also counted per username (20
+  an hour, unknown usernames included), so spreading guesses across many
+  IPs doesn't help. Recovery emails are capped at 3 an hour per address.
+- **IPv6 by /64.** IPv6 clients are grouped by /64 prefix (one subscriber's
+  allocation), and IPv4-mapped addresses count as their IPv4 address.
+- **Outbound-triggering endpoints.** Source preview (10 per 10 min),
+  platform detection (20 per 10 min), "Report as unsupported" (3 an hour)
+  and location overrides that miss the geocode cache (30 per 10 min) are
+  limited per user. Nominatim lookups are spaced at least a second apart
+  across the whole process, per its usage policy.
+- **Bounded memory.** Expired buckets are swept and the bucket table is
+  capped, so a flood of distinct keys can't grow it without limit. Limits are in-memory (per process). Behind a
 reverse proxy, set `TRUSTED_PROXIES` to the proxies' IPs or CIDR ranges so
 the limiter reads the client IP from `X-Forwarded-For`. Without it, every
 client shares the proxy's IP and one bucket, and a one-time warning naming
@@ -141,12 +166,41 @@ through an SSRF guard (`app/security/ssrf_guard.py`) that:
   connect.
 - Returns a generic "URL is not allowed" error that does not leak the
   resolved IP.
+- Caps each response at 10 MB and each request at 60 seconds in total,
+  however slowly the server trickles bytes (#328). Browser-rendered pages
+  are capped at the same size.
 
 The headless browser (Playwright/Chromium) has an additional guard layer
 that intercepts every HTTP(S) request and WebSocket the page opens via
 `page.route()` and `page.route_web_socket()`, walks redirect chains
 hop-by-hop (since Chromium follows 3xx redirects outside Playwright's
-routing), and blocks service workers.
+routing), and blocks service workers. Since 2.5.0 every launch also sends
+all of Chromium's traffic through a per-launch **egress proxy** on
+`127.0.0.1` (`app/security/egress_proxy.py`, #327). Chromium never resolves
+a hostname itself: the proxy resolves it once with the same resolver,
+refuses the connection if any answer is internal, and dials exactly the
+vetted IP. Chromium's built-in loopback bypass is removed, so `127.0.0.1`
+is refused as well. Chromium is launched with an allowlisted environment,
+so `SECRET_KEY`, `SMTP_PASSWORD`, `DATABASE_URL` and other secrets never
+reach the browser process (#330).
+
+### Response headers
+
+Every response carries `Content-Security-Policy` (including `base-uri
+'none'` and `form-action 'self'`), `X-Content-Type-Options`,
+`X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`,
+`Cross-Origin-Opener-Policy: same-origin`, and `Cache-Control: no-store`
+unless a route sets its own (static files). `Strict-Transport-Security` is
+sent when `PUBLIC_BASE_URL` is `https://` (#332).
+
+### Digest recipients
+
+A member's digest goes only to their own account email and to addresses
+that confirmed through a signed link emailed to them (GET shows a button;
+only the POST confirms, so mail scanners that prefetch links can't). At
+most one confirmation goes to an address per day, and 10 per member per
+day; an import can start confirmation but never skips it. Admins, who own
+the SMTP account, are exempt (#335).
 
 ### SMTP
 
@@ -160,24 +214,15 @@ shown or editable in the UI.
 These are known, accepted limitations documented here so they are not
 reported as new findings:
 
-- **Browser-guard DNS rebinding window for WebSocket connections.**
-  `page.route_web_socket()` does not support IP pinning — the handler
-  validates the URL but `connect_to_server()` re-resolves the hostname. A
-  DNS rebinding attack against a WebSocket-speaking internal service is
-  theoretically possible but requires the attacker to control both DNS and
-  the page content being scraped.
-- **Browser-guard DNS rebinding window for documents and sub-resources.**
-  The same check-then-connect gap applies to ordinary page loads, not just
-  WebSockets: the route handler validates the URL, then `route.fetch()`
-  (documents) and `route.continue_()` (sub-resources) re-resolve the
-  hostname before connecting. Only the `requests` path pins the validated
-  IP. Tracked in
-  [#327](https://github.com/jasonkryst/CareerSpyder/issues/327)
-  (2026-12-24 audit, S3).
-- **Browser-guard redirect window for sub-resources.** The guard checks
-  every sub-resource's initial URL but does not walk redirect chains for
-  non-document requests (images, scripts, etc.). A sub-resource redirect
-  to an internal host would connect.
+- **Browser DNS rebinding — closed in 2.5.0.** Earlier releases noted
+  that Chromium re-resolved hostnames after the route handler's check, for
+  page loads, sub-resources and WebSockets. The egress proxy (#327) now
+  makes every browser connection to the IP the guard vetted, so this is no
+  longer a residual risk.
+- **Sub-resource redirects are vetted by the proxy, not the route
+  handler.** The route handler still doesn't walk redirect chains for
+  images, scripts and other non-document requests, but each hop is a new
+  connection through the egress proxy, which refuses internal addresses.
 - **Chromium sandbox is off by default in Docker.** Most Docker runtimes
   do not allow unprivileged user namespaces, which Chromium's sandbox
   requires. Set `CHROMIUM_SANDBOX=1` if your host supports it (rootless
@@ -211,7 +256,8 @@ alerts, and rejects force-pushes and branch deletion.
   injection, SSRF, rate limiting, headers, secrets, resource exhaustion,
   deployment). No Critical or High findings. SQL injection, template XSS,
   CSRF, open redirect, and tenant isolation were verified sound. Five
-  Medium and six Low findings were filed as #325–#335. See
+  Medium and six Low findings were filed as #325–#335, and all were fixed
+  in v2.5.0. See
   [docs/audits/2026-12-24-security-audit.md](docs/audits/2026-12-24-security-audit.md).
 - **2026-11-11:** Resolved the two open CodeQL alerts. #15
   (`py/polynomial-redos`): the digest-recipient email regex backtracked

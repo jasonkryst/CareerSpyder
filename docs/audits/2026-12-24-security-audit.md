@@ -34,26 +34,28 @@ finding.
 | S10 (port binding) | Binding to `127.0.0.1` only works if NPM shares the Docker host. If NPM is on the same Docker host, put both on a shared Docker network and drop the `ports:` mapping entirely. If NPM runs in another LXC/VM, bind to the interface NPM uses and restrict `32600/tcp` to NPM's IP with the Proxmox firewall (Datacenter/Node/VM → Firewall), so LAN clients can't bypass TLS. |
 | S7 / rate limiting | Set `TRUSTED_PROXIES` to NPM's exact address (its container IP on the shared network, or its LXC/VM IP) instead of the broad `172.16.0.0/12`. Every container on every bridge falls inside that range, including other Portainer stacks, and so can traffic forwarded by Docker's userland proxy. A trusted peer can forge `X-Forwarded-For` and get around the login limit. |
 | S6 (secrets) | Env vars set in a Portainer stack are visible to any Portainer user with access to that environment (*Container → Inspect*, the stack editor). After the first start, drop `ADMIN_PASSWORD` from the stack (keep `ADMIN_PASSWORD_HASH`), and limit Portainer access to admins. |
-| S2 (sessions) | NPM's TLS plus `PUBLIC_BASE_URL=https://…` already makes the session cookie `Secure`. The revocation gap remains. |
+| S2 (sessions) | NPM's TLS plus `PUBLIC_BASE_URL=https://…` already makes the session cookie `Secure`. Revocation is fixed in the app (v2.5.0); nothing to change in NPM. |
 | S4 (DoS) | A compose `mem_limit`, or the Portainer container resource limit, keeps a memory blow-up inside the container instead of reaching the Proxmox guest. |
 
 ---
 
 ## Summary
 
-| ID | Finding | OWASP | Severity | Issue |
-|---|---|---|---|---|
-| S1 | `/sources/report-unsupported` files unlimited GitHub issues with the server's token; markdown/@mention injection | A01/A04 | Medium | [#325](https://github.com/jasonkryst/CareerSpyder/issues/325) |
-| S2 | Logout doesn't revoke the session; stolen cookies stay valid up to 7 days; no "sign out everywhere" | A07 | Medium | [#326](https://github.com/jasonkryst/CareerSpyder/issues/326) |
-| S3 | Browser SSRF guard re-resolves DNS for documents and sub-resources (rebinding), not just WebSockets | A10 | Medium | [#327](https://github.com/jasonkryst/CareerSpyder/issues/327) |
-| S4 | No response-size cap or total deadline on outbound fetches | A04 | Medium | [#328](https://github.com/jasonkryst/CareerSpyder/issues/328) |
-| S5 | Preview, detect-platform and location-override have no per-user rate limit | A04 | Medium | [#329](https://github.com/jasonkryst/CareerSpyder/issues/329) |
-| S6 | Unsandboxed Chromium inherits every app secret from the environment | A05 | Low | [#330](https://github.com/jasonkryst/CareerSpyder/issues/330) |
-| S7 | Auth rate limits are per-IP only: no per-account limit, IPv6 per-address, unbounded bucket dict | A07 | Low | [#331](https://github.com/jasonkryst/CareerSpyder/issues/331) |
-| S8 | Missing HSTS, `Cache-Control: no-store`, CSP `base-uri`/`form-action` | A05 | Low | [#332](https://github.com/jasonkryst/CareerSpyder/issues/332) |
-| S9 | Findly `career_site_url` accepts `javascript:`; failed-source links unfiltered; unconstrained source ids and text lengths | A03 | Low | [#333](https://github.com/jasonkryst/CareerSpyder/issues/333) |
-| S10 | Fail-open deployment defaults (`POSTGRES_PASSWORD=dev`, all-interfaces port, `ALLOWED_HOSTS=*`) | A05 | Low | [#334](https://github.com/jasonkryst/CareerSpyder/issues/334) |
-| S11 | Digest recipients are unverified: the instance can relay mail to arbitrary addresses | A04 | Low | [#335](https://github.com/jasonkryst/CareerSpyder/issues/335) |
+All eleven findings are fixed in **v2.5.0**; the Status column says how.
+
+| ID | Finding | OWASP | Severity | Issue | Status |
+|---|---|---|---|---|---|
+| S1 | `/sources/report-unsupported` files unlimited GitHub issues with the server's token; markdown/@mention injection | A01/A04 | Medium | [#325](https://github.com/jasonkryst/CareerSpyder/issues/325) | Fixed: per-user limit (3/h), token only for admins, host/URL sanitized and fenced |
+| S2 | Logout doesn't revoke the session; stolen cookies stay valid up to 7 days; no "sign out everywhere" | A07 | Medium | [#326](https://github.com/jasonkryst/CareerSpyder/issues/326) | Fixed: server-side session table; logout revokes; sign out other devices; idle timeout opt-in |
+| S3 | Browser SSRF guard re-resolves DNS for documents and sub-resources (rebinding), not just WebSockets | A10 | Medium | [#327](https://github.com/jasonkryst/CareerSpyder/issues/327) | Fixed: per-launch loopback egress proxy pins every browser connection |
+| S4 | No response-size cap or total deadline on outbound fetches | A04 | Medium | [#328](https://github.com/jasonkryst/CareerSpyder/issues/328) | Fixed: 10 MB cap, 60 s total deadline, browser HTML capped |
+| S5 | Preview, detect-platform and location-override have no per-user rate limit | A04 | Medium | [#329](https://github.com/jasonkryst/CareerSpyder/issues/329) | Fixed: per-user limits; process-wide Nominatim throttle |
+| S6 | Unsandboxed Chromium inherits every app secret from the environment | A05 | Low | [#330](https://github.com/jasonkryst/CareerSpyder/issues/330) | Fixed: allowlisted Chromium env; `ADMIN_PASSWORD` dropped after seeding |
+| S7 | Auth rate limits are per-IP only: no per-account limit, IPv6 per-address, unbounded bucket dict | A07 | Low | [#331](https://github.com/jasonkryst/CareerSpyder/issues/331) | Fixed: per-username and per-email limits, IPv6 /64, bucket sweep + cap |
+| S8 | Missing HSTS, `Cache-Control: no-store`, CSP `base-uri`/`form-action` | A05 | Low | [#332](https://github.com/jasonkryst/CareerSpyder/issues/332) | Fixed: HSTS on https, no-store, CSP base-uri/form-action, Permissions-Policy, COOP |
+| S9 | Findly `career_site_url` accepts `javascript:`; failed-source links unfiltered; unconstrained source ids and text lengths | A03 | Low | [#333](https://github.com/jasonkryst/CareerSpyder/issues/333) | Fixed: URL/length/id validation, `safe_href` filter, migration 0008 repairs rows |
+| S10 | Fail-open deployment defaults (`POSTGRES_PASSWORD=dev`, all-interfaces port, `ALLOWED_HOSTS=*`) | A05 | Low | [#334](https://github.com/jasonkryst/CareerSpyder/issues/334) | Fixed: required DB password, loopback bind, caps dropped, `ALLOWED_HOSTS` default |
+| S11 | Digest recipients are unverified: the instance can relay mail to arbitrary addresses | A04 | Low | [#335](https://github.com/jasonkryst/CareerSpyder/issues/335) | Fixed: confirmed recipients only for members; rate-limited confirmations |
 
 ---
 
