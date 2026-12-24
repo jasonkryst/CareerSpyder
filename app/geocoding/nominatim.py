@@ -1,4 +1,6 @@
 import re
+import threading
+import time
 from importlib.metadata import version as _pkg_version
 
 import requests
@@ -12,10 +14,30 @@ _USER_AGENT = (
 )
 _US_ZIP_RE = re.compile(r"^\d{5}(-\d{4})?$")
 
+# Process-wide pacing (#329). Nominatim's usage policy allows at most one
+# request per second per application. The background geocoder already sleeps
+# between lookups, but the jobs page's location override calls geocode()
+# directly, so the spacing has to live here to hold for every caller.
+_MIN_INTERVAL_S = 1.0
+_throttle_lock = threading.Lock()
+_last_request_at: float | None = None
+_monotonic = time.monotonic
+_sleep = time.sleep
+
+
+def _wait_for_slot() -> None:
+    global _last_request_at
+    with _throttle_lock:
+        if _last_request_at is not None:
+            remaining = _MIN_INTERVAL_S - (_monotonic() - _last_request_at)
+            if remaining > 0:
+                _sleep(remaining)
+        _last_request_at = _monotonic()
+
 
 class NominatimGeocoder:
     name = "nominatim"
-    min_interval_seconds = 1.0
+    min_interval_seconds = _MIN_INTERVAL_S
 
     def geocode(self, location: str) -> GeocodeResult | None:
         query = location.strip()
@@ -31,6 +53,7 @@ class NominatimGeocoder:
             }
         else:
             params = {"q": query, "format": "jsonv2", "limit": "1", "addressdetails": "1"}
+        _wait_for_slot()
         try:
             response = requests.get(
                 _SEARCH_URL,

@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 log = logging.getLogger(__name__)
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import ValidationError
 
 from app import db
@@ -14,6 +14,7 @@ from app.adapters import ADAPTERS
 from app.platform_detector import detect, report_unsupported
 from app.security.ssrf_guard import UNSAFE_URL_MESSAGE, UnsafeUrlError
 from app.textutils import safe_url_scheme
+from app.web import ratelimit
 from app.web.auth import require_user
 from app.web.flash import flash_redirect
 from app.web.pagination import paginate
@@ -28,6 +29,14 @@ router = APIRouter()
 # Without this, rapid repeated clicks each spin up a full Chromium process;
 # 3 in-flight at once is enough headroom for normal use (audit finding M3).
 _preview_semaphore = asyncio.Semaphore(3)
+
+# Per-user limits on the endpoints that do outbound or expensive work
+# (#325, #329). The semaphore above caps concurrency for everyone; these
+# stop one member from keeping it (or the GitHub token) busy on their own.
+PREVIEW_LIMIT, PREVIEW_WINDOW_S = 10, 600
+DETECT_LIMIT, DETECT_WINDOW_S = 20, 600
+REPORT_LIMIT, REPORT_WINDOW_S = 3, 3600
+_LIMITED = "Too many requests. Try again in a few minutes."
 
 PAGE_SIZE = 25
 
@@ -199,6 +208,8 @@ async def test_source_preview(
     request: Request,
     current_user: dict = Depends(require_user),
 ):
+    if not ratelimit.check(f"test-preview:{current_user['id']}", PREVIEW_LIMIT, PREVIEW_WINDOW_S):
+        return JSONResponse({"error": _LIMITED}, status_code=429)
     form = dict((await request.form()).items())
     try:
         source = source_from_form(form)
@@ -230,6 +241,8 @@ async def detect_platform(
     url = (body.get("url") or "").strip()
     if not url:
         raise HTTPException(status_code=400, detail="url is required")
+    if not ratelimit.check(f"detect-platform:{current_user['id']}", DETECT_LIMIT, DETECT_WINDOW_S):
+        raise HTTPException(status_code=429, detail=_LIMITED)
     result = await run_in_threadpool(detect, url)
     return {
         "platform_type": result.platform_type,
@@ -251,7 +264,14 @@ async def report_platform_unsupported(
     url = (body.get("url") or "").strip()
     if not url:
         raise HTTPException(status_code=400, detail="url is required")
+    if not ratelimit.check(f"report-unsupported:{current_user['id']}", REPORT_LIMIT, REPORT_WINDOW_S):
+        raise HTTPException(status_code=429, detail=_LIMITED)
+    # Only an admin's report goes out under the server's GITHUB_TOKEN (#325);
+    # a member gets the prefilled new-issue link and files it themselves.
+    use_token = current_user["role"] == "admin"
     try:
-        return await run_in_threadpool(report_unsupported, url)
+        return await run_in_threadpool(lambda: report_unsupported(url, use_token=use_token))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except requests.HTTPError as exc:
         raise HTTPException(status_code=502, detail="Could not create GitHub issue") from exc

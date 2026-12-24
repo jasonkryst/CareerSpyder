@@ -319,3 +319,80 @@ class TestReportUnsupported:
 
         report_unsupported(submitted_url, http_post=fake_post)
         assert submitted_url in captured["json"]["body"]
+
+
+# ---------------------------------------------------------------------------
+# #325 — report_unsupported input hardening
+# ---------------------------------------------------------------------------
+
+def _capturing_post(captured):
+    def fake_post(url, *, json, headers, timeout, **k):
+        captured["json"] = json
+        m = MagicMock()
+        m.json.return_value = {"html_url": "https://github.com/jasonkryst/CareerSpyder/issues/3"}
+        m.raise_for_status = lambda: None
+        return m
+    return fake_post
+
+
+class TestReportUnsupportedHardening:
+    @pytest.mark.parametrize("bad", [
+        "javascript:alert(1)", "ftp://example.com/x", "file:///etc/passwd", "example.com/careers", "",
+    ])
+    def test_rejects_non_http_urls(self, monkeypatch, bad):
+        monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+        with pytest.raises(ValueError):
+            report_unsupported(bad)
+
+    def test_rejects_overlong_urls(self, monkeypatch):
+        monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+        with pytest.raises(ValueError):
+            report_unsupported("https://example.com/" + "a" * 600)
+
+    def test_backticks_cannot_break_out_of_the_code_block(self, monkeypatch):
+        monkeypatch.setenv("GITHUB_TOKEN", "t")
+        captured: dict = {}
+        report_unsupported(
+            "https://evil.example/`](https://phish.example) @octocat ```\n# heading",
+            http_post=_capturing_post(captured),
+        )
+        body = captured["json"]["body"]
+        # The only backticks left are the two fence lines around the URL.
+        assert body.count("`") == 6
+        fence_open = body.index("```text\n")
+        fence_close = body.index("\n```", fence_open + 1)
+        assert "@octocat" in body[fence_open:fence_close]
+        assert "@" not in body[:fence_open] + body[fence_close:]
+        assert "\n# heading" not in body
+
+    def test_title_is_the_bare_lowercase_host(self, monkeypatch):
+        monkeypatch.setenv("GITHUB_TOKEN", "t")
+        captured: dict = {}
+        report_unsupported("https://User:Pa55@Careers.Example.COM:8443/jobs", http_post=_capturing_post(captured))
+        assert captured["json"]["title"] == "Platform request: careers.example.com"
+
+    def test_credentials_in_the_url_are_not_published(self, monkeypatch):
+        monkeypatch.setenv("GITHUB_TOKEN", "t")
+        captured: dict = {}
+        report_unsupported("https://alice:hunter2@careers.example.com/jobs", http_post=_capturing_post(captured))
+        assert "hunter2" not in captured["json"]["body"]
+        assert "alice" not in captured["json"]["body"]
+        assert "https://careers.example.com/jobs" in captured["json"]["body"]
+
+    def test_fallback_link_carries_the_same_sanitized_body(self, monkeypatch):
+        from urllib.parse import parse_qs, urlparse
+        monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+        result = report_unsupported("https://bob:secret@example.com/`x`")
+        query = parse_qs(urlparse(result["new_issue_url"]).query)
+        assert "secret" not in query["body"][0]
+        assert query["body"][0].count("`") == 6
+
+    def test_use_token_false_never_calls_the_api(self, monkeypatch):
+        monkeypatch.setenv("GITHUB_TOKEN", "real-token")
+
+        def boom(*a, **k):
+            raise AssertionError("must not call the GitHub API")
+
+        result = report_unsupported("https://example.com/careers", http_post=boom, use_token=False)
+        assert result["issue_url"] is None
+        assert result["new_issue_url"].startswith("https://github.com/")

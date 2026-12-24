@@ -135,19 +135,52 @@ def _build_fields(
     return {form_field: url}
 
 
-def report_unsupported(url: str, *, http_post=requests.post) -> dict[str, str | None]:
+MAX_REPORT_URL_LENGTH = 500
+_HOST_CHARS = re.compile(r"[^a-z0-9.-]")
+
+
+def _sanitized_report(url: str) -> tuple[str, str]:
+    """(host, url) safe to publish in a public GitHub issue (#325).
+
+    Only http(s) URLs up to MAX_REPORT_URL_LENGTH are accepted (ValueError
+    otherwise). The host is lowercased and stripped to hostname characters
+    for the title. The URL loses any user:password@ part and every backtick
+    (so it can't close the code fence and inject Markdown, @mentions or
+    links), and has newlines and other control characters removed."""
+    if len(url) > MAX_REPORT_URL_LENGTH:
+        raise ValueError("URL is too long")
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError("URL must be an http(s) URL")
+    host = _HOST_CHARS.sub("", parsed.hostname.lower())
+    if not host:
+        raise ValueError("URL has no usable host")
+    hostname = f"[{parsed.hostname}]" if ":" in parsed.hostname else parsed.hostname
+    netloc = hostname + (f":{parsed.port}" if parsed.port else "")
+    clean = parsed._replace(netloc=netloc).geturl()
+    clean = "".join(ch for ch in clean if ch.isprintable()).replace("`", "%60")
+    return host, clean
+
+
+def report_unsupported(
+    url: str, *, http_post=requests.post, use_token: bool = True,
+) -> dict[str, str | None]:
     """File a GitHub issue requesting support for an unrecognized platform.
 
-    Returns {"issue_url": <url>} when GITHUB_TOKEN is set and the API call
-    succeeds, or {"new_issue_url": <prefilled new-issue URL>} as a fallback.
-    Raises requests.HTTPError on API failure.
+    Returns {"issue_url": <url>} when use_token is true, GITHUB_TOKEN is set
+    and the API call succeeds, or {"new_issue_url": <prefilled new-issue URL>}
+    as a fallback the user files themselves. Raises ValueError for a URL
+    that isn't publishable (see _sanitized_report) and requests.HTTPError on
+    API failure.
     """
-    token = os.environ.get("GITHUB_TOKEN")
-    domain = urlparse(url).netloc or url
-    title = f"Platform request: {domain}"
+    token = os.environ.get("GITHUB_TOKEN") if use_token else None
+    host, clean_url = _sanitized_report(url)
+    title = f"Platform request: {host}"
     body = (
         "A CareerSpyder user pasted a URL that the platform detector did not recognize.\n\n"
-        f"**URL:** `{url}`\n\n"
+        f"**Host:** {host}\n\n"
+        "**URL:**\n\n"
+        f"```text\n{clean_url}\n```\n\n"
         "If this is a job board that CareerSpyder should support, please consider adding an adapter.\n\n"
         "_Filed automatically by the source-add platform detector._"
     )

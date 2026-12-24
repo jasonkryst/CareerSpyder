@@ -308,3 +308,61 @@ def test_geocode_pending_leaves_pending_on_transient_network_error(pg_conn):
     ).fetchone()
     assert network_row == ("pending",)
     assert chicago_row == ("resolved",)
+
+
+# ---------------------------------------------------------------------------
+# #329 — a process-wide Nominatim throttle, whoever calls geocode()
+# ---------------------------------------------------------------------------
+
+def test_nominatim_calls_are_spaced_by_min_interval(monkeypatch):
+    from app.geocoding import nominatim
+
+    clock = [100.0]
+    sleeps: list[float] = []
+
+    def fake_sleep(s):
+        sleeps.append(s)
+        clock[0] += s
+
+    class _Resp:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return []
+
+    monkeypatch.setattr(nominatim, "_monotonic", lambda: clock[0])
+    monkeypatch.setattr(nominatim, "_sleep", fake_sleep)
+    monkeypatch.setattr(nominatim, "_last_request_at", None)
+    monkeypatch.setattr(nominatim.requests, "get", lambda *a, **k: _Resp())
+
+    geocoder = nominatim.NominatimGeocoder()
+    geocoder.geocode("A")
+    clock[0] += 0.25
+    geocoder.geocode("B")
+    assert sleeps == [pytest.approx(0.75)]
+
+
+def test_nominatim_throttle_does_not_sleep_after_a_long_gap(monkeypatch):
+    from app.geocoding import nominatim
+
+    clock = [100.0]
+    sleeps: list[float] = []
+
+    class _Resp:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return []
+
+    monkeypatch.setattr(nominatim, "_monotonic", lambda: clock[0])
+    monkeypatch.setattr(nominatim, "_sleep", sleeps.append)
+    monkeypatch.setattr(nominatim, "_last_request_at", None)
+    monkeypatch.setattr(nominatim.requests, "get", lambda *a, **k: _Resp())
+
+    geocoder = nominatim.NominatimGeocoder()
+    geocoder.geocode("A")
+    clock[0] += 5
+    geocoder.geocode("B")
+    assert sleeps == []
