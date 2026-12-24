@@ -50,3 +50,91 @@ def test_csp_allows_google_analytics_domains_when_ga_set(client, monkeypatch):
     csp = resp.headers["Content-Security-Policy"]
     assert "script-src 'self' 'unsafe-inline' https://www.googletagmanager.com" in csp
     assert "connect-src 'self' https://*.google-analytics.com https://*.analytics.google.com" in csp
+
+
+# --- #332: HSTS, no-store, CSP backstops, Permissions-Policy, COOP ----------
+
+def test_hsts_is_sent_when_the_public_url_is_https(client, monkeypatch):
+    monkeypatch.setenv("PUBLIC_BASE_URL", "https://jobs.example.com")
+    resp = client.get("/")
+    assert resp.headers["Strict-Transport-Security"] == "max-age=31536000; includeSubDomains"
+
+
+def test_hsts_is_not_sent_for_a_plain_http_install(client, monkeypatch):
+    monkeypatch.setenv("PUBLIC_BASE_URL", "http://192.168.1.10:32600")
+    assert "Strict-Transport-Security" not in client.get("/").headers
+
+
+def test_hsts_is_not_sent_without_a_public_url(client, monkeypatch):
+    monkeypatch.delenv("PUBLIC_BASE_URL", raising=False)
+    assert "Strict-Transport-Security" not in client.get("/").headers
+
+
+def test_hsts_never_preloads(client, monkeypatch):
+    # preload is a one-way commitment for the whole registrable domain.
+    monkeypatch.setenv("PUBLIC_BASE_URL", "https://jobs.example.com")
+    assert "preload" not in client.get("/").headers["Strict-Transport-Security"]
+
+
+def test_authenticated_html_is_not_cacheable(client):
+    assert client.get("/").headers["Cache-Control"] == "no-store"
+
+
+def test_authenticated_json_is_not_cacheable(client):
+    assert client.get("/run-status").headers["Cache-Control"] == "no-store"
+
+
+def test_settings_export_is_not_cacheable(client):
+    assert client.get("/settings/data/export").headers["Cache-Control"] == "no-store"
+
+
+def test_users_page_with_invite_tokens_is_not_cacheable(client):
+    assert client.get("/users").headers["Cache-Control"] == "no-store"
+
+
+def test_login_page_is_not_cacheable(unauthed_client):
+    assert unauthed_client.get("/login").headers["Cache-Control"] == "no-store"
+
+
+def test_redirects_and_errors_are_not_cacheable(client, unauthed_client):
+    assert unauthed_client.get("/jobs", follow_redirects=False).headers["Cache-Control"] == "no-store"
+    assert client.get("/sources/does-not-exist/edit").headers["Cache-Control"] == "no-store"
+
+
+def test_static_assets_keep_their_own_long_cache(client):
+    cc = client.get("/static/style.css").headers["Cache-Control"]
+    assert "max-age=604800" in cc
+    assert "no-store" not in cc
+
+
+def test_service_worker_keeps_no_cache(client):
+    assert client.get("/sw.js").headers["Cache-Control"] == "no-cache"
+
+
+def test_csp_forbids_base_tag_hijacking_and_foreign_form_targets(client):
+    csp = client.get("/").headers["Content-Security-Policy"]
+    assert "base-uri 'none'" in csp
+    assert "form-action 'self'" in csp
+
+
+def test_csp_keeps_its_existing_directives(client):
+    csp = client.get("/").headers["Content-Security-Policy"]
+    for directive in ("default-src 'self'", "frame-ancestors 'none'", "object-src 'none'",
+                      "script-src 'self' 'unsafe-inline'"):
+        assert directive in csp
+
+
+def test_permissions_policy_disables_unused_powerful_features(client):
+    pp = client.get("/").headers["Permissions-Policy"]
+    for feature in ("camera=()", "microphone=()", "geolocation=()", "payment=()"):
+        assert feature in pp
+
+
+def test_cross_origin_opener_policy_is_same_origin(client):
+    assert client.get("/").headers["Cross-Origin-Opener-Policy"] == "same-origin"
+
+
+def test_new_headers_are_on_static_responses_too(client):
+    resp = client.get("/static/style.css")
+    assert "Permissions-Policy" in resp.headers
+    assert "base-uri 'none'" in resp.headers["Content-Security-Policy"]
