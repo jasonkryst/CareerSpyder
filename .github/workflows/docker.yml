@@ -59,6 +59,7 @@ jobs:
         run: |
           mkdir -p data
           cat > .env <<'EOF'
+          POSTGRES_PASSWORD=ci-postgres-password
           SMTP_PASSWORD=ci-placeholder
           SMTP_HOST=localhost
           SMTP_PORT=587

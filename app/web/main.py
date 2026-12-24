@@ -14,6 +14,7 @@ from app.scheduler import catch_up_missed_run, create_scheduler
 from app.web.auth import UserContextMiddleware, hash_password
 from app.web.config_checks import (
     public_base_url,
+    resolve_allowed_hosts,
     session_cookie_secure,
     validate_secret_key,
 )
@@ -98,8 +99,9 @@ async def lifespan(app: FastAPI):
 
     if public_base_url() is None:
         logger.warning(
-            "PUBLIC_BASE_URL is not set — password-reset emails are disabled. "
-            "Set PUBLIC_BASE_URL to the canonical public URL of this instance."
+            "PUBLIC_BASE_URL is not set — password-reset emails are disabled, and "
+            "invite links and the accepted Host header fall back to whatever the "
+            "request says. Set PUBLIC_BASE_URL to the canonical public URL of this instance."
         )
 
     yield
@@ -123,11 +125,8 @@ app.add_middleware(
 app.add_middleware(OriginCheckMiddleware)
 app.add_middleware(SecurityHeadersMiddleware)
 
-_ALLOWED_HOSTS_RAW = os.environ.get("ALLOWED_HOSTS", "")
-_ALLOWED_HOSTS: list[str] = (
-    [h.strip() for h in _ALLOWED_HOSTS_RAW.split(",") if h.strip()]
-    if _ALLOWED_HOSTS_RAW
-    else ["*"]
+_ALLOWED_HOSTS: list[str] = resolve_allowed_hosts(
+    os.environ.get("ALLOWED_HOSTS", ""), public_base_url(),
 )
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=_ALLOWED_HOSTS)
 

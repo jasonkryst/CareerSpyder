@@ -54,3 +54,40 @@ def test_admin_can_still_sign_in_after_the_env_password_is_removed(client):
     # `client` is logged in as the seeded admin; a second sign-in still works.
     resp = client.post("/login", data={"username": "admin", "password": "password123"}, follow_redirects=False)
     assert resp.status_code == 303
+
+
+# --- #334: ALLOWED_HOSTS defaults from PUBLIC_BASE_URL ---------------------
+
+from app.web.config_checks import resolve_allowed_hosts  # noqa: E402
+
+
+def test_explicit_allowed_hosts_win():
+    assert resolve_allowed_hosts("jobs.example.com, localhost", "https://other.example") == [
+        "jobs.example.com", "localhost",
+    ]
+
+
+def test_unset_allowed_hosts_derive_from_the_public_url():
+    assert resolve_allowed_hosts("", "https://Jobs.Example.com:8443") == [
+        "jobs.example.com", "localhost", "127.0.0.1",
+    ]
+
+
+def test_unset_everything_keeps_accepting_any_host():
+    assert resolve_allowed_hosts("", None) == ["*"]
+
+
+def test_whitespace_only_allowed_hosts_counts_as_unset():
+    assert resolve_allowed_hosts("  ,  ", "https://jobs.example.com") == [
+        "jobs.example.com", "localhost", "127.0.0.1",
+    ]
+
+
+def test_unparseable_public_url_falls_back_to_any_host():
+    assert resolve_allowed_hosts("", "not a url") == ["*"]
+
+
+def test_invite_links_ignore_a_spoofed_host_header(client, monkeypatch):
+    monkeypatch.setenv("PUBLIC_BASE_URL", "https://jobs.example.com")
+    resp = client.post("/users/invite", data={"email": "new@x.test"}, headers={"Host": "testserver"})
+    assert "https://jobs.example.com/register?token=" in resp.text
