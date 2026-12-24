@@ -41,3 +41,16 @@ def test_app_refuses_to_start_with_a_placeholder_secret_key(monkeypatch):
     from app.web.main import app
     with pytest.raises(RuntimeError, match="SECRET_KEY"), TestClient(app):
         pass
+
+
+# --- #330: the plaintext bootstrap password doesn't outlive startup ---------
+
+def test_admin_password_is_removed_from_the_environment_after_startup(client):
+    import os
+    assert "ADMIN_PASSWORD" not in os.environ
+
+
+def test_admin_can_still_sign_in_after_the_env_password_is_removed(client):
+    # `client` is logged in as the seeded admin; a second sign-in still works.
+    resp = client.post("/login", data={"username": "admin", "password": "password123"}, follow_redirects=False)
+    assert resp.status_code == 303

@@ -82,6 +82,13 @@ async def lifespan(app: FastAPI):
                 "Set ADMIN_USERNAME and ADMIN_PASSWORD (or ADMIN_PASSWORD_HASH)."
             )
 
+    # The plaintext bootstrap password is only needed for the seed above;
+    # don't keep it in the process environment for the life of the server
+    # (#330). It still shows in `docker inspect` and Portainer, so after the
+    # first start prefer ADMIN_PASSWORD_HASH and drop ADMIN_PASSWORD there.
+    if os.environ.pop("ADMIN_PASSWORD", None):
+        logger.info("ADMIN_PASSWORD read and removed from the process environment.")
+
     app.state.pool = pool
     app.state.secret_key = _resolve_secret_key()
     app.state.tz = tz
