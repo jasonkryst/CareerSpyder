@@ -2,7 +2,7 @@ import os
 
 from playwright.sync_api import sync_playwright
 
-from app.security.ssrf_guard import assert_safe_url, install_ssrf_guard
+from app.security.ssrf_guard import assert_safe_url, cap_html, install_ssrf_guard
 
 
 def chromium_launch_kwargs() -> dict:
@@ -29,6 +29,6 @@ def render_html(url: str) -> str:
             page = browser.new_page(user_agent=user_agent, service_workers="block")
             install_ssrf_guard(page)
             page.goto(url, wait_until="networkidle", timeout=30000)
-            return page.content()
+            return cap_html(page.content())
         finally:
             browser.close()

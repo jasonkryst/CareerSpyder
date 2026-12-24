@@ -12,7 +12,13 @@ from pydantic import ValidationError
 from app import db
 from app.adapters import ADAPTERS
 from app.platform_detector import detect, report_unsupported
-from app.security.ssrf_guard import UNSAFE_URL_MESSAGE, UnsafeUrlError
+from app.security.ssrf_guard import (
+    MAX_RESPONSE_BYTES,
+    UNSAFE_URL_MESSAGE,
+    ResponseDeadlineError,
+    ResponseTooLargeError,
+    UnsafeUrlError,
+)
 from app.textutils import safe_url_scheme
 from app.web import ratelimit
 from app.web.auth import require_user
@@ -223,6 +229,10 @@ async def test_source_preview(
             jobs: list = await run_in_threadpool(ADAPTERS[source.type], source)
     except UnsafeUrlError:
         return {"error": UNSAFE_URL_MESSAGE}
+    except ResponseTooLargeError:
+        return {"error": f"That page is too large to fetch (over {MAX_RESPONSE_BYTES // (1024 * 1024)} MB)."}
+    except ResponseDeadlineError:
+        return {"error": "That page took too long to load. Try again later."}
     except Exception as exc:
         log.exception("Source preview error: %s", type(exc).__name__)
         return {"error": "Could not fetch this source — check the URL and settings, then try again."}

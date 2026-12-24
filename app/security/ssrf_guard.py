@@ -3,6 +3,7 @@ import logging
 import re
 import socket
 import sys
+import threading
 from collections.abc import Callable
 from urllib.parse import urljoin, urlparse
 
@@ -15,6 +16,7 @@ from urllib3.exceptions import (
     NameResolutionError,
     NewConnectionError,
 )
+from urllib3.response import BaseHTTPResponse
 from urllib3.util import connection as _u3conn
 
 logger = logging.getLogger(__name__)
@@ -27,8 +29,110 @@ _NAT64 = ipaddress.ip_network("64:ff9b::/96")
 UNSAFE_URL_MESSAGE = "That URL points to a private or internal network address, which isn't allowed."
 
 
+# Outbound responses are untrusted in size and pace (#328). Every guarded
+# request reads at most MAX_RESPONSE_BYTES of *decoded* body (so a gzip bomb
+# counts at its inflated size) and must finish -- headers, body, redirects --
+# within TOTAL_DEADLINE_S. requests' own `timeout` is only a per-read idle
+# limit, which a server dripping one byte at a time never trips.
+MAX_RESPONSE_BYTES = 10 * 1024 * 1024
+TOTAL_DEADLINE_S = 60.0
+_READ_CHUNK = 64 * 1024
+
+
 class UnsafeUrlError(ValueError):
     pass
+
+
+class ResponseTooLargeError(requests.RequestException):
+    """The response body exceeded the byte cap."""
+
+
+class ResponseDeadlineError(requests.Timeout):
+    """The request did not finish within its total deadline."""
+
+
+_active = threading.local()
+
+
+class _Deadline:
+    """Watchdog for one safe_request call. When the deadline passes, every
+    socket the call has opened is shut down from the timer thread, which
+    unblocks a recv() that is waiting on a slow server."""
+
+    def __init__(self, seconds: float):
+        self.seconds = seconds
+        self.expired = False
+        self._socks: list[socket.socket] = []
+        self._lock = threading.Lock()
+        self._timer = threading.Timer(seconds, self._expire)
+        self._timer.daemon = True
+
+    def __enter__(self):
+        _active.deadline = self
+        self._timer.start()
+        return self
+
+    def __exit__(self, *exc):
+        self._timer.cancel()
+        _active.deadline = None
+        return False
+
+    def track(self, sock: socket.socket) -> None:
+        with self._lock:
+            self._socks.append(sock)
+            expired = self.expired
+        if expired:
+            _shutdown(sock)
+
+    def _expire(self) -> None:
+        with self._lock:
+            self.expired = True
+            socks = list(self._socks)
+        for sock in socks:
+            _shutdown(sock)
+
+    def error(self) -> ResponseDeadlineError:
+        return ResponseDeadlineError(f"Request did not finish within {self.seconds:g}s")
+
+
+def _shutdown(sock: socket.socket) -> None:
+    try:
+        sock.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass
+
+
+def _read_capped(response: requests.Response, max_bytes: int, deadline: _Deadline) -> None:
+    """Read a streamed response's body into response._content, enforcing the
+    byte cap on decoded bytes. Responses whose `raw` isn't a urllib3 response
+    (test doubles) are left untouched."""
+    raw = getattr(response, "raw", None)
+    if not isinstance(raw, BaseHTTPResponse):
+        return
+    body = bytearray()
+    while True:
+        if deadline.expired:
+            raise deadline.error()
+        # urllib3 >= 2.6 bounds the *decompressed* output of read(amt), so one
+        # call can't inflate a bomb past _READ_CHUNK either.
+        chunk = raw.read(_READ_CHUNK, decode_content=True)
+        if not chunk:
+            break
+        body += chunk
+        if len(body) > max_bytes:
+            response.close()
+            raise ResponseTooLargeError(f"Response body exceeded {max_bytes} bytes")
+    response._content = bytes(body)
+    response._content_consumed = True
+
+
+def cap_html(html: str, max_bytes: int | None = None) -> str:
+    """Byte cap for HTML a headless browser rendered (#328): the browser path
+    can't stream, so the rendered document is checked once, as UTF-8."""
+    limit = MAX_RESPONSE_BYTES if max_bytes is None else max_bytes
+    if len(html.encode("utf-8")) > limit:
+        raise ResponseTooLargeError(f"Rendered page exceeded {limit} bytes")
+    return html
 
 
 def _is_disallowed_ip(ip_str: str) -> bool:
@@ -106,6 +210,9 @@ class _PinnedConnectionMixin:
             raise NewConnectionError(
                 self, f"Failed to establish a new connection: {exc}"
             ) from exc
+        deadline = getattr(_active, "deadline", None)
+        if deadline is not None:
+            deadline.track(sock)
         sys.audit("http.client.connect", self, self.host, self.port)
         return sock
 
@@ -142,24 +249,44 @@ def _guarded_session() -> requests.Session:
 
 
 def safe_request(method: str, url: str, *, max_redirects: int = _DEFAULT_MAX_REDIRECTS,
+                  max_bytes: int | None = None, deadline: float | None = None,
                   **kwargs) -> requests.Response:
-    """requests.request wrapper that SSRF-validates every hop and dials only
-    the validated address."""
+    """requests.request wrapper that SSRF-validates every hop, dials only
+    the validated address, caps the decoded body at `max_bytes` (default
+    MAX_RESPONSE_BYTES) and fails with ResponseDeadlineError if the whole
+    exchange takes longer than `deadline` seconds (default TOTAL_DEADLINE_S).
+    The returned response's body is already read."""
     assert_safe_url(url)
     kwargs["allow_redirects"] = False
+    kwargs["stream"] = True
     kwargs.setdefault("timeout", _DEFAULT_TIMEOUT)
+    cap = MAX_RESPONSE_BYTES if max_bytes is None else max_bytes
     current_url = url
-    with _guarded_session() as session:
-        for _ in range(max_redirects + 1):
-            response = session.request(method, current_url, **kwargs)
-            if response.is_redirect or response.is_permanent_redirect:
-                location = response.headers.get("Location")
-                if not location:
-                    return response
-                current_url = urljoin(current_url, location)
-                assert_safe_url(current_url)
-                continue
-            return response
+    with _guarded_session() as session, _Deadline(
+        TOTAL_DEADLINE_S if deadline is None else deadline,
+    ) as watchdog:
+        try:
+            for _ in range(max_redirects + 1):
+                response = session.request(method, current_url, **kwargs)
+                if response.is_redirect or response.is_permanent_redirect:
+                    location = response.headers.get("Location")
+                    if not location:
+                        _read_capped(response, cap, watchdog)
+                        return response
+                    response.close()
+                    current_url = urljoin(current_url, location)
+                    assert_safe_url(current_url)
+                    continue
+                _read_capped(response, cap, watchdog)
+                return response
+        except (ResponseDeadlineError, ResponseTooLargeError, UnsafeUrlError):
+            raise
+        except Exception as exc:
+            # A socket the watchdog shut down surfaces as whatever the read
+            # was doing (ConnectionError, ProtocolError, ...): report the cause.
+            if watchdog.expired:
+                raise watchdog.error() from exc
+            raise
     raise UnsafeUrlError(f"Too many redirects (> {max_redirects})")
 
 
