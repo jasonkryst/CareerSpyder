@@ -409,7 +409,8 @@ class _FakePlaywright:
         self.chromium = self
         self._browser = browser
 
-    def launch(self):
+    def launch(self, **kwargs):
+        self.launch_kwargs = kwargs
         return self._browser
 
     def __enter__(self):

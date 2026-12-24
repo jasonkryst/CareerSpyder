@@ -1,5 +1,8 @@
+from unittest.mock import MagicMock
+
 import pytest
 
+from app.adapters import browser
 from app.adapters.browser import chromium_launch_kwargs
 
 _SECRETS = {
@@ -86,4 +89,45 @@ def test_infor_launches_through_the_shared_launch_kwargs():
 
     from app.adapters import infor
     # Infor has its own launch site; it must use the same scrubbed kwargs.
-    assert "chromium_launch_kwargs()" in inspect.getsource(infor.default_page_iterator)
+    assert "chromium_launch_kwargs(" in inspect.getsource(infor.default_page_iterator)
+
+
+# --- #327: every Chromium launch goes through the pinned egress proxy --------
+
+def test_launch_kwargs_route_everything_through_the_proxy():
+    kwargs = browser.chromium_launch_kwargs(proxy_url="http://127.0.0.1:5555")
+    # "<-loopback>" removes Chromium's implicit loopback bypass, so even
+    # http://127.0.0.1/ reaches the proxy (and is refused there).
+    assert kwargs["proxy"] == {"server": "http://127.0.0.1:5555", "bypass": "<-loopback>"}
+
+
+def test_render_html_launches_behind_a_running_egress_proxy(monkeypatch):
+    seen = {}
+    p = MagicMock()
+
+    def launch(**kwargs):
+        seen.update(kwargs)
+        # The proxy must be listening while the browser runs.
+        port = int(kwargs["proxy"]["server"].rsplit(":", 1)[1])
+        import socket
+        socket.create_connection(("127.0.0.1", port), timeout=2).close()
+        return p.browser
+
+    p.chromium.launch.side_effect = launch
+    p.browser.new_page.return_value.evaluate.return_value = "Mozilla HeadlessChrome"
+    p.browser.new_page.return_value.content.return_value = "<html></html>"
+    cm = MagicMock()
+    cm.__enter__.return_value = p
+    monkeypatch.setattr(browser, "sync_playwright", lambda: cm)
+    monkeypatch.setattr(browser, "assert_safe_url", lambda url: None)
+    browser.render_html("https://example.test/")
+    assert seen["proxy"]["server"].startswith("http://127.0.0.1:")
+
+
+def test_infor_launches_behind_the_egress_proxy():
+    import inspect
+
+    from app.adapters import infor
+    src = inspect.getsource(infor.default_page_iterator)
+    assert "EgressProxy()" in src
+    assert "chromium_launch_kwargs(proxy_url=" in src

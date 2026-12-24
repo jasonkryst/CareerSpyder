@@ -2,6 +2,7 @@ import os
 
 from playwright.sync_api import sync_playwright
 
+from app.security.egress_proxy import EgressProxy
 from app.security.ssrf_guard import assert_safe_url, cap_html, install_ssrf_guard
 
 # The only variables the browser process inherits (#330). Playwright would
@@ -27,14 +28,19 @@ def browser_env() -> dict[str, str]:
     }
 
 
-def chromium_launch_kwargs() -> dict:
+def chromium_launch_kwargs(proxy_url: str | None = None) -> dict:
     """Keyword arguments for every ``chromium.launch()``.
 
-    ``env`` is always the scrubbed environment (#330). Playwright launches
+    ``env`` is always the scrubbed environment (#330). ``proxy_url`` is the
+    running ``EgressProxy`` the browser must send all traffic through (#327);
+    ``<-loopback>`` removes Chromium's built-in loopback bypass so even
+    127.0.0.1 goes via the proxy, which refuses it. Playwright launches
     Chromium with its sandbox off by default; opt in with
     ``CHROMIUM_SANDBOX=1`` where the container runtime supports it (audit
     finding M8). See SECURITY.md for details."""
     kwargs: dict = {"env": browser_env()}
+    if proxy_url is not None:
+        kwargs["proxy"] = {"server": proxy_url, "bypass": "<-loopback>"}
     if os.environ.get("CHROMIUM_SANDBOX", "").lower() in ("1", "true"):
         kwargs["chromium_sandbox"] = True
     return kwargs
@@ -42,8 +48,8 @@ def chromium_launch_kwargs() -> dict:
 
 def render_html(url: str) -> str:
     assert_safe_url(url)
-    with sync_playwright() as p:
-        browser = p.chromium.launch(**chromium_launch_kwargs())
+    with EgressProxy() as proxy, sync_playwright() as p:
+        browser = p.chromium.launch(**chromium_launch_kwargs(proxy_url=proxy.url))
         try:
             # Some sites block on the literal "HeadlessChrome" UA token (e.g. OSF
             # HealthCare's Jibe-hosted career site returns a bare 403 for it), so
