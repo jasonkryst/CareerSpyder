@@ -54,6 +54,15 @@ def test_csp_allows_google_analytics_domains_when_ga_set(client, monkeypatch):
 
 # --- #332: HSTS, no-store, CSP backstops, Permissions-Policy, COOP ----------
 
+import pytest as _pytest  # noqa: E402
+
+
+@_pytest.fixture(autouse=True)
+def _accept_the_test_client_host(monkeypatch):
+    # Some tests below change PUBLIC_BASE_URL; keep TestClient's "testserver"
+    # Host accepted so they exercise headers, not the Host allowlist.
+    monkeypatch.setenv("ALLOWED_HOSTS", "testserver,localhost")
+
 def test_hsts_is_sent_when_the_public_url_is_https(client, monkeypatch):
     monkeypatch.setenv("PUBLIC_BASE_URL", "https://jobs.example.com")
     resp = client.get("/")

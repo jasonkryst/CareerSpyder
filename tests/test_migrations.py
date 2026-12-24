@@ -171,3 +171,18 @@ def test_migration_0008_repairs_findly_urls_and_invalid_source_ids(pg_dsn):
 def _re_id(value: str) -> bool:
     import re
     return re.fullmatch(r"[A-Za-z0-9_-]{1,64}", value) is not None
+
+
+def test_migration_0009_adds_user_sessions_and_downgrades_cleanly(pg_dsn):
+    cfg = _cfg(pg_dsn)
+    command.downgrade(cfg, "0008")
+    try:
+        with psycopg.connect(pg_dsn) as conn:
+            assert conn.execute("SELECT to_regclass('public.user_sessions')").fetchone()[0] is None
+        command.upgrade(cfg, "0009")
+        with psycopg.connect(pg_dsn) as conn:
+            user = db.create_user(conn, "u0009", "u0009@test.local", "x")
+            sid = db.create_session(conn, user["id"])
+            assert db.session_is_valid(conn, user["id"], sid, max_age_s=604800, idle_s=0)
+    finally:
+        command.upgrade(cfg, "head")

@@ -7,14 +7,12 @@ from fastapi import FastAPI, Request
 from fastapi.responses import RedirectResponse
 from psycopg_pool import ConnectionPool
 from starlette.middleware.sessions import SessionMiddleware
-from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app import db
 from app.scheduler import catch_up_missed_run, create_scheduler
-from app.web.auth import UserContextMiddleware, hash_password
+from app.web.auth import SESSION_MAX_AGE_S, UserContextMiddleware, hash_password
 from app.web.config_checks import (
     public_base_url,
-    resolve_allowed_hosts,
     session_cookie_secure,
     validate_secret_key,
 )
@@ -29,6 +27,7 @@ from app.web.routes_sources import router as sources_router
 from app.web.routes_users import router as users_router
 from app.web.security_headers import SecurityHeadersMiddleware
 from app.web.static_files import CachedStaticFiles
+from app.web.trusted_hosts import EnvTrustedHostMiddleware
 
 logger = logging.getLogger(__name__)
 
@@ -119,16 +118,14 @@ app = FastAPI(title="CareerSpyder", lifespan=lifespan)
 # Register SecurityHeaders last (outermost), UserContext first (innermost, runs after Session).
 app.add_middleware(UserContextMiddleware)
 app.add_middleware(
-    SessionMiddleware, secret_key=_resolve_secret_key(), max_age=7 * 24 * 3600,
+    SessionMiddleware, secret_key=_resolve_secret_key(), max_age=SESSION_MAX_AGE_S,
     same_site="lax", https_only=session_cookie_secure(public_base_url()),
 )
 app.add_middleware(OriginCheckMiddleware)
 app.add_middleware(SecurityHeadersMiddleware)
 
-_ALLOWED_HOSTS: list[str] = resolve_allowed_hosts(
-    os.environ.get("ALLOWED_HOSTS", ""), public_base_url(),
-)
-app.add_middleware(TrustedHostMiddleware, allowed_hosts=_ALLOWED_HOSTS)
+# ALLOWED_HOSTS, or PUBLIC_BASE_URL's host + localhost when unset (#334).
+app.add_middleware(EnvTrustedHostMiddleware)
 
 app.mount(
     "/static",

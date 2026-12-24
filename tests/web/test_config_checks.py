@@ -87,7 +87,27 @@ def test_unparseable_public_url_falls_back_to_any_host():
     assert resolve_allowed_hosts("", "not a url") == ["*"]
 
 
-def test_invite_links_ignore_a_spoofed_host_header(client, monkeypatch):
+def test_forged_host_is_rejected_when_only_public_url_is_set(client, monkeypatch):
     monkeypatch.setenv("PUBLIC_BASE_URL", "https://jobs.example.com")
-    resp = client.post("/users/invite", data={"email": "new@x.test"}, headers={"Host": "testserver"})
-    assert "https://jobs.example.com/register?token=" in resp.text
+    monkeypatch.delenv("ALLOWED_HOSTS", raising=False)
+    assert client.get("/login", headers={"Host": "evil.example"}).status_code == 400
+
+
+def test_public_host_and_healthcheck_host_are_accepted(client, monkeypatch):
+    monkeypatch.setenv("PUBLIC_BASE_URL", "https://jobs.example.com")
+    monkeypatch.delenv("ALLOWED_HOSTS", raising=False)
+    assert client.get("/login", headers={"Host": "jobs.example.com"}).status_code in (200, 303)
+    assert client.get("/login", headers={"Host": "localhost:8080"}).status_code in (200, 303)
+
+
+def test_explicit_allowed_hosts_apply_without_a_restart(client, monkeypatch):
+    monkeypatch.setenv("ALLOWED_HOSTS", "only.example")
+    assert client.get("/login", headers={"Host": "testserver"}).status_code == 400
+    monkeypatch.setenv("ALLOWED_HOSTS", "testserver")
+    assert client.get("/login", headers={"Host": "testserver"}).status_code in (200, 303)
+
+
+def test_any_host_is_accepted_without_public_url_or_allowed_hosts(client, monkeypatch):
+    monkeypatch.delenv("PUBLIC_BASE_URL", raising=False)
+    monkeypatch.delenv("ALLOWED_HOSTS", raising=False)
+    assert client.get("/login", headers={"Host": "anything.example"}).status_code in (200, 303)

@@ -444,12 +444,34 @@ async def import_settings(
     return flash_redirect("/settings/data", redirect_message)
 
 
+def _other_session_count(request: Request, user_id: str) -> int:
+    with request.app.state.pool.connection() as conn:
+        return max(0, db.count_user_sessions(conn, user_id) - 1)
+
+
 @router.get("/settings/account", response_class=HTMLResponse)
 def account_settings(
     request: Request,
     current_user: dict = Depends(require_user),
 ):
-    return templates.TemplateResponse(request, "settings_account.html", {})
+    return templates.TemplateResponse(
+        request, "settings_account.html",
+        {"other_sessions": _other_session_count(request, current_user["id"])},
+    )
+
+
+@router.post("/settings/account/sessions/revoke-others")
+def revoke_other_sessions(
+    request: Request,
+    current_user: dict = Depends(require_user),
+):
+    """Sign out every other browser/device of this user, keeping this one (#326)."""
+    with request.app.state.pool.connection() as conn:
+        count = db.delete_user_sessions(
+            conn, current_user["id"], except_session_id=request.session.get("sid"),
+        )
+    noun = "device" if count == 1 else "devices"
+    return flash_redirect("/settings/account", f"Signed out of {count} other {noun}.")
 
 
 @router.post("/settings/account/password")
@@ -460,14 +482,15 @@ async def change_password(
     def _error(msg: str) -> HTMLResponse:
         return templates.TemplateResponse(
             request, "settings_account.html",
-            {"error": msg},
+            {"error": msg, "other_sessions": _other_session_count(request, current_user["id"])},
             status_code=400,
         )
 
     if not ratelimit.check(f"change-password:{current_user['id']}", 10, 900):
         return templates.TemplateResponse(
             request, "settings_account.html",
-            {"error": "Too many attempts. Please wait a few minutes and try again."},
+            {"error": "Too many attempts. Please wait a few minutes and try again.",
+             "other_sessions": _other_session_count(request, current_user["id"])},
             status_code=429,
         )
 

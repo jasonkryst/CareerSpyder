@@ -13,6 +13,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from app import db, emailer
 from app.security import password_policy
 from app.web.auth import (
+    end_session,
     generate_reset_token,
     hash_password,
     start_session,
@@ -124,8 +125,8 @@ async def login(request: Request):
 
 
 @router.post("/logout")
-async def logout(request: Request):
-    request.session.clear()
+def logout(request: Request):
+    end_session(request)
     return RedirectResponse(url="/login", status_code=303)
 
 
