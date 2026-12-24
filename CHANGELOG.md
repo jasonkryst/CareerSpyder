@@ -5,6 +5,12 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [2.4.6] — 2026-12-24
+
+### Added
+
+- **A new security audit report.** `docs/audits/2026-12-24-security-audit.md` reviews the whole application against the OWASP Top 10. It found nothing Critical or High; the five Medium and six Low findings are tracked as issues #325–#335, and the report lists the areas verified sound. `SECURITY.md` gains an audit-history entry, and its residual-risks section now notes that the browser guard's DNS-rebinding window also covers page loads, not only WebSockets.
+
 ## [2.4.5] — 2026-12-10
 
 ### Changed

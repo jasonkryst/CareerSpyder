@@ -166,6 +166,14 @@ reported as new findings:
   DNS rebinding attack against a WebSocket-speaking internal service is
   theoretically possible but requires the attacker to control both DNS and
   the page content being scraped.
+- **Browser-guard DNS rebinding window for documents and sub-resources.**
+  The same check-then-connect gap applies to ordinary page loads, not just
+  WebSockets: the route handler validates the URL, then `route.fetch()`
+  (documents) and `route.continue_()` (sub-resources) re-resolve the
+  hostname before connecting. Only the `requests` path pins the validated
+  IP. Tracked in
+  [#327](https://github.com/jasonkryst/CareerSpyder/issues/327)
+  (2026-12-24 audit, S3).
 - **Browser-guard redirect window for sub-resources.** The guard checks
   every sub-resource's initial URL but does not walk redirect chains for
   non-document requests (images, scripts, etc.). A sub-resource redirect
@@ -198,6 +206,13 @@ alerts, and rejects force-pushes and branch deletion.
 
 ## Audit history
 
+- **2026-12-24:** Full-application security review of v2.4.5 against the
+  OWASP Top 10 (auth and sessions, tenant isolation, CSRF, XSS, SQL
+  injection, SSRF, rate limiting, headers, secrets, resource exhaustion,
+  deployment). No Critical or High findings. SQL injection, template XSS,
+  CSRF, open redirect, and tenant isolation were verified sound. Five
+  Medium and six Low findings were filed as #325–#335. See
+  [docs/audits/2026-12-24-security-audit.md](docs/audits/2026-12-24-security-audit.md).
 - **2026-11-11:** Resolved the two open CodeQL alerts. #15
   (`py/polynomial-redos`): the digest-recipient email regex backtracked
   quadratically and could be reached by any signed-in user through

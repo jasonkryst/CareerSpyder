@@ -3,7 +3,7 @@
 Open GitHub issues ranked by **impact × complexity**. Work top-down; re-tier
 when issues are opened/closed (see "Maintaining this list" at the bottom).
 
-**Last reviewed:** 2026-11-16 (branch `fix/291-signin-proxy-recovery`, v2.4.0)
+**Last reviewed:** 2026-12-24 (branch `docs/security-audit-2026-12-24`, v2.4.6). Added the eleven security-audit issues
 
 ## Rubric
 
@@ -29,9 +29,27 @@ when issues are opened/closed (see "Maintaining this list" at the bottom).
 | Tier | # | Title | Impact | Effort |
 |---|---|---|---|---|
 | 1 | [#240](https://github.com/jasonkryst/CareerSpyder/issues/240) | Pipeline security (match BookWheel #257 ruleset baseline) | H | XS |
+| 2 | [#325](https://github.com/jasonkryst/CareerSpyder/issues/325) | security: report-unsupported — unthrottled GitHub issue filing, markdown injection | M | XS |
+| 2 | [#329](https://github.com/jasonkryst/CareerSpyder/issues/329) | security: per-user rate limits on preview / detect-platform / location-override | M | XS |
+| 2 | [#328](https://github.com/jasonkryst/CareerSpyder/issues/328) | security: response-size cap + total deadline on outbound fetches | M | S |
+| 2 | [#334](https://github.com/jasonkryst/CareerSpyder/issues/334) | security: fail-open deployment defaults (POSTGRES_PASSWORD, port binding, ALLOWED_HOSTS) | L | XS |
+| 2 | [#330](https://github.com/jasonkryst/CareerSpyder/issues/330) | security: scrub secrets from Chromium's environment | L | XS |
+| 2 | [#332](https://github.com/jasonkryst/CareerSpyder/issues/332) | security: HSTS, Cache-Control: no-store, CSP base-uri/form-action | L | S |
+| 2 | [#333](https://github.com/jasonkryst/CareerSpyder/issues/333) | security: Findly URL scheme, failed-source link filter, source id/length limits | L | S |
+| 2 | [#331](https://github.com/jasonkryst/CareerSpyder/issues/331) | security: per-account + IPv6 /64 auth rate limits; prune buckets | L | S |
+| 3 | [#326](https://github.com/jasonkryst/CareerSpyder/issues/326) | security: revoke sessions on logout / sign out everywhere | M | M |
+| 4 | [#327](https://github.com/jasonkryst/CareerSpyder/issues/327) | security: browser SSRF guard DNS rebinding (pinned egress proxy) | M | L |
+| 4 | [#335](https://github.com/jasonkryst/CareerSpyder/issues/335) | security: verify digest recipients | L | M |
 | 4 | [#91](https://github.com/jasonkryst/CareerSpyder/issues/91) | Auto-dedup engine for secondary sources | M | L |
 
 Untracked limitations (no issue filed) live in [ROADMAP.md](../ROADMAP.md).
+
+### #325–#335 — 2026-12-24 security audit
+Five Medium and six Low findings, none Critical or High. Full write-up, OWASP mapping and the
+verified-good list are in [docs/audits/2026-12-24-security-audit.md](audits/2026-12-24-security-audit.md),
+with notes for the NPM / Portainer / Proxmox deployment. Several fixes are
+configuration rather than code: NPM's HSTS toggle (#332), a narrower `TRUSTED_PROXIES` (#331),
+Proxmox firewall rules for port 32600 (#334), and removing `ADMIN_PASSWORD` from the Portainer stack (#330).
 
 ### #240 — Pipeline security · H / XS
 Mostly in place already: the active "Default Branch Protection" ruleset on
