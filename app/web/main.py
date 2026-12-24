@@ -22,6 +22,7 @@ from app.web.routes_dashboard import router as dashboard_router
 from app.web.routes_guide import router as guide_router
 from app.web.routes_jobs import router as jobs_router
 from app.web.routes_pwa import router as pwa_router
+from app.web.routes_recipients import router as recipients_router
 from app.web.routes_settings import router as settings_router
 from app.web.routes_sources import router as sources_router
 from app.web.routes_users import router as users_router
@@ -141,6 +142,7 @@ app.include_router(settings_router)
 app.include_router(guide_router)
 app.include_router(users_router)
 app.include_router(pwa_router)
+app.include_router(recipients_router)
 
 
 @app.exception_handler(401)

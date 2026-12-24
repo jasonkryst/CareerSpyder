@@ -930,6 +930,47 @@ def count_user_sessions(conn: psycopg.Connection, user_id: str) -> int:
 
 
 # ---------------------------------------------------------------------------
+# Digest recipients (#335) -- every query is scoped by user_id
+# ---------------------------------------------------------------------------
+
+def get_verified_recipients(conn: psycopg.Connection, user_id: str) -> set[str]:
+    rows = conn.execute(
+        "SELECT email FROM digest_recipients WHERE user_id = %s AND verified_at IS NOT NULL",
+        (user_id,),
+    ).fetchall()
+    return {r[0] for r in rows}
+
+
+def mark_recipient_verified(conn: psycopg.Connection, user_id: str, email: str) -> None:
+    conn.execute(
+        "INSERT INTO digest_recipients (user_id, email, verified_at) VALUES (%s, %s, NOW()) "
+        "ON CONFLICT (user_id, email) DO UPDATE "
+        "SET verified_at = COALESCE(digest_recipients.verified_at, NOW())",
+        (user_id, normalize_email(email)),
+    )
+    conn.commit()
+
+
+def claim_recipient_confirmation(
+    conn: psycopg.Connection, user_id: str, email: str, resend_after: str = "24 hours",
+) -> bool:
+    """Atomically decide whether to email a confirmation to `email` now: True
+    (and stamp last_sent_at) unless it's already verified or one went out
+    within `resend_after`."""
+    row = conn.execute(
+        "INSERT INTO digest_recipients (user_id, email, last_sent_at) VALUES (%s, %s, NOW()) "
+        "ON CONFLICT (user_id, email) DO UPDATE SET last_sent_at = NOW() "
+        "WHERE digest_recipients.verified_at IS NULL AND ("
+        "  digest_recipients.last_sent_at IS NULL "
+        "  OR digest_recipients.last_sent_at < NOW() - %s::interval) "
+        "RETURNING 1",
+        (user_id, normalize_email(email), resend_after),
+    ).fetchone()
+    conn.commit()
+    return row is not None
+
+
+# ---------------------------------------------------------------------------
 # Invite tokens
 # ---------------------------------------------------------------------------
 

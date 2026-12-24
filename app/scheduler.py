@@ -8,7 +8,7 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 from psycopg_pool import ConnectionPool
 
-from app import db, digest, emailer, orchestrator
+from app import db, digest, digest_recipients, emailer, orchestrator
 
 logger = logging.getLogger(__name__)
 
@@ -95,6 +95,20 @@ def _run_user(conn, user_id: str, sources: list, tz: str, force: bool) -> None:
     email_to = [addr.strip() for addr in (settings["email_to"] or "").split(",") if addr.strip()]
     if not email_to:
         logger.warning("Skipping digest email for run %s: no recipients configured", summary.run_id)
+        return
+
+    # A member's digest reaches only their own and confirmed addresses (#335).
+    owner = db.get_user_by_id(conn, user_id)
+    if owner is not None:
+        allowed = digest_recipients.deliverable(conn, owner, email_to)
+        if len(allowed) < len(email_to):
+            logger.info(
+                "Run %s: %d unconfirmed digest recipient(s) skipped", summary.run_id,
+                len(email_to) - len(allowed),
+            )
+        email_to = allowed
+    if not email_to:
+        logger.warning("Skipping digest email for run %s: no confirmed recipients", summary.run_id)
         return
 
     smtp = db.get_admin_smtp_settings(conn)

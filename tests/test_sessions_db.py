@@ -65,7 +65,8 @@ def test_delete_user_sessions_can_keep_the_current_one(pg_conn):
     keep, other1, other2 = (db.create_session(pg_conn, uid) for _ in range(3))
     assert db.delete_user_sessions(pg_conn, uid, except_session_id=keep) == 2
     assert db.session_is_valid(pg_conn, uid, keep, max_age_s=WEEK, idle_s=0)
-    assert not db.session_is_valid(pg_conn, uid, other1, max_age_s=WEEK, idle_s=0)
+    for other in (other1, other2):
+        assert not db.session_is_valid(pg_conn, uid, other, max_age_s=WEEK, idle_s=0)
     assert db.count_user_sessions(pg_conn, uid) == 1
 
 

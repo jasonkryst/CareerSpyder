@@ -85,7 +85,7 @@ def load_session_user(request: Request) -> dict | None:
     session_id = request.session.get("sid")
     with request.app.state.pool.connection() as conn:
         user = db.get_user_by_id_with_hash(conn, user_id)
-        session_ok = bool(session_id) and user is not None and db.session_is_valid(
+        session_ok = isinstance(session_id, str) and bool(session_id) and user is not None and db.session_is_valid(
             conn, user_id, session_id,
             max_age_s=SESSION_MAX_AGE_S, idle_s=session_idle_seconds(),
         )

@@ -54,7 +54,7 @@ def test_csp_allows_google_analytics_domains_when_ga_set(client, monkeypatch):
 
 # --- #332: HSTS, no-store, CSP backstops, Permissions-Policy, COOP ----------
 
-import pytest as _pytest  # noqa: E402
+import pytest as _pytest
 
 
 @_pytest.fixture(autouse=True)

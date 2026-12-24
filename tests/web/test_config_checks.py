@@ -58,7 +58,7 @@ def test_admin_can_still_sign_in_after_the_env_password_is_removed(client):
 
 # --- #334: ALLOWED_HOSTS defaults from PUBLIC_BASE_URL ---------------------
 
-from app.web.config_checks import resolve_allowed_hosts  # noqa: E402
+from app.web.config_checks import resolve_allowed_hosts
 
 
 def test_explicit_allowed_hosts_win():

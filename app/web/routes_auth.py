@@ -12,6 +12,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 
 from app import db, emailer
 from app.security import password_policy
+from app.web import ratelimit
 from app.web.auth import (
     end_session,
     generate_reset_token,
@@ -22,7 +23,6 @@ from app.web.auth import (
 )
 from app.web.config_checks import public_base_url
 from app.web.flash import flash_redirect
-from app.web import ratelimit
 from app.web.ratelimit import rate_limit, retry_after, wait_message
 from app.web.templating import templates
 

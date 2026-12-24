@@ -186,3 +186,18 @@ def test_migration_0009_adds_user_sessions_and_downgrades_cleanly(pg_dsn):
             assert db.session_is_valid(conn, user["id"], sid, max_age_s=604800, idle_s=0)
     finally:
         command.upgrade(cfg, "head")
+
+
+def test_migration_0010_adds_digest_recipients_and_downgrades_cleanly(pg_dsn):
+    cfg = _cfg(pg_dsn)
+    command.downgrade(cfg, "0009")
+    try:
+        with psycopg.connect(pg_dsn) as conn:
+            assert conn.execute("SELECT to_regclass('public.digest_recipients')").fetchone()[0] is None
+        command.upgrade(cfg, "0010")
+        with psycopg.connect(pg_dsn) as conn:
+            user = db.create_user(conn, "u0010", "u0010@test.local", "x")
+            db.mark_recipient_verified(conn, user["id"], "f@example.com")
+            assert db.get_verified_recipients(conn, user["id"]) == {"f@example.com"}
+    finally:
+        command.upgrade(cfg, "head")

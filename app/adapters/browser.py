@@ -4,7 +4,6 @@ from playwright.sync_api import sync_playwright
 
 from app.security.ssrf_guard import assert_safe_url, cap_html, install_ssrf_guard
 
-
 # The only variables the browser process inherits (#330). Playwright would
 # otherwise hand Chromium the app's whole environment -- SECRET_KEY,
 # SMTP_PASSWORD, DATABASE_URL, GITHUB_TOKEN... -- while it renders pages any

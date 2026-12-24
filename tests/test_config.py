@@ -472,14 +472,14 @@ def test_diff_import_existing_source_missing_from_file_is_not_reported():
 # #333 — stored-value validation
 # ---------------------------------------------------------------------------
 
-import re as _re  # noqa: E402
+import re as _re
 
-import pytest as _pytest  # noqa: E402
-from pydantic import TypeAdapter as _TA  # noqa: E402
-from pydantic import ValidationError as _VE  # noqa: E402
+import pytest as _pytest
+from pydantic import TypeAdapter as _TA
+from pydantic import ValidationError as _VE
 
-from app.config import FindlySource as _Findly  # noqa: E402
-from app.config import SourceConfig as _SC  # noqa: E402
+from app.config import FindlySource as _Findly
+from app.config import SourceConfig as _SC
 
 _ID_RE = _re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
