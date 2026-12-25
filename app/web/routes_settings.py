@@ -2,13 +2,13 @@ import json
 import os
 import re
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from pydantic import ValidationError
 from starlette.datastructures import UploadFile
 
-from app import db, emailer
+from app import db, digest_recipients, emailer
 from app.config import SourcesFile, diff_import
 from app.models import JOB_STATUSES
 from app.security import password_policy
@@ -20,6 +20,7 @@ from app.web.auth import (
     start_session,
     verify_password,
 )
+from app.web.config_checks import public_base_url
 from app.web.flash import flash_redirect
 from app.web.templating import templates
 from app.web.validation import fmt_validation_error
@@ -64,6 +65,35 @@ EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s.]+(?:\.[^@\s.]+)+$")
 
 def _is_valid_email(addr: str) -> bool:
     return len(addr) <= MAX_EMAIL_LENGTH and bool(EMAIL_RE.match(addr))
+
+
+def _start_recipient_confirmations(
+    request: Request, background_tasks: BackgroundTasks, user: dict, addresses: list[str],
+) -> None:
+    """Email a confirmation link to each newly listed address this user may
+    not send digests to yet (#335). Needs PUBLIC_BASE_URL (the link is never
+    built from the Host header) and admin SMTP settings; otherwise the
+    addresses just stay unconfirmed. Capped per address (once a day) and per
+    user (digest_recipients.MAX_CONFIRMATIONS_PER_DAY a day)."""
+    base = public_base_url()
+    if base is None or not addresses:
+        return
+    cap_key = f"recipient-confirm:{user['id']}"
+    items: list[tuple[str, str]] = []
+    with request.app.state.pool.connection() as conn:
+        pending = digest_recipients.needing_confirmation(conn, user, addresses)
+        smtp = db.get_admin_smtp_settings(conn) if pending else None
+        if not smtp or not smtp.get("smtp_host"):
+            return
+        for addr in pending:
+            if ratelimit.peek(cap_key, digest_recipients.MAX_CONFIRMATIONS_PER_DAY, 86400):
+                break
+            if db.claim_recipient_confirmation(conn, user["id"], addr):
+                ratelimit.record(cap_key, 86400)
+                token = digest_recipients.make_token(request.app.state.secret_key, user["id"], addr)
+                items.append((addr, f"{base}/digest-recipients/confirm?token={token}"))
+    if items:
+        background_tasks.add_task(digest_recipients.send_confirmations, smtp, items, user["username"])
 
 
 @router.get("/settings", response_class=HTMLResponse)
@@ -146,6 +176,9 @@ def show_settings_preferences(
 ):
     with request.app.state.pool.connection() as conn:
         settings = db.get_settings(conn, current_user["id"])
+        pending_recipients = digest_recipients.needing_confirmation(
+            conn, current_user, _split_emails(settings["email_to"] if settings else ""),
+        )
     email_days_selected = set((settings["email_days"] if settings else "").split(","))
     email_to_list = _split_emails(settings["email_to"] if settings else "") or [""]
     digest_exclude_statuses_set = set(
@@ -158,6 +191,7 @@ def show_settings_preferences(
             "email_days_selected": email_days_selected,
             "email_to_list": email_to_list,
             "digest_exclude_statuses_set": digest_exclude_statuses_set,
+            "pending_recipients": pending_recipients,
         },
     )
 
@@ -165,6 +199,7 @@ def show_settings_preferences(
 @router.post("/settings/preferences")
 async def save_preferences(
     request: Request,
+    background_tasks: BackgroundTasks,
     current_user: dict = Depends(require_user),
 ):
     form = await request.form()
@@ -224,6 +259,7 @@ async def save_preferences(
             digest_exclude_statuses=digest_exclude_statuses,
             send_weekly_checkin=send_weekly_checkin,
         )
+    _start_recipient_confirmations(request, background_tasks, current_user, submitted_emails)
     return flash_redirect("/settings/preferences", "Preferences saved.")
 
 
@@ -365,6 +401,7 @@ def _preference_diff(existing_settings, parsed) -> list[dict]:
 @router.post("/settings/data/import")
 async def import_settings(
     request: Request,
+    background_tasks: BackgroundTasks,
     current_user: dict = Depends(require_user),
 ):
     form = await request.form()
@@ -441,7 +478,16 @@ async def import_settings(
     redirect_message = f"Imported {count} source(s)."
     if parsed_preferences is not None:
         redirect_message = f"Imported {count} source(s) and preferences."
+        # Imported addresses get no shortcut past confirmation (#335).
+        _start_recipient_confirmations(
+            request, background_tasks, current_user, _split_emails(parsed_preferences[2]),
+        )
     return flash_redirect("/settings/data", redirect_message)
+
+
+def _other_session_count(request: Request, user_id: str) -> int:
+    with request.app.state.pool.connection() as conn:
+        return max(0, db.count_user_sessions(conn, user_id) - 1)
 
 
 @router.get("/settings/account", response_class=HTMLResponse)
@@ -449,7 +495,24 @@ def account_settings(
     request: Request,
     current_user: dict = Depends(require_user),
 ):
-    return templates.TemplateResponse(request, "settings_account.html", {})
+    return templates.TemplateResponse(
+        request, "settings_account.html",
+        {"other_sessions": _other_session_count(request, current_user["id"])},
+    )
+
+
+@router.post("/settings/account/sessions/revoke-others")
+def revoke_other_sessions(
+    request: Request,
+    current_user: dict = Depends(require_user),
+):
+    """Sign out every other browser/device of this user, keeping this one (#326)."""
+    with request.app.state.pool.connection() as conn:
+        count = db.delete_user_sessions(
+            conn, current_user["id"], except_session_id=request.session.get("sid"),
+        )
+    noun = "device" if count == 1 else "devices"
+    return flash_redirect("/settings/account", f"Signed out of {count} other {noun}.")
 
 
 @router.post("/settings/account/password")
@@ -460,14 +523,15 @@ async def change_password(
     def _error(msg: str) -> HTMLResponse:
         return templates.TemplateResponse(
             request, "settings_account.html",
-            {"error": msg},
+            {"error": msg, "other_sessions": _other_session_count(request, current_user["id"])},
             status_code=400,
         )
 
     if not ratelimit.check(f"change-password:{current_user['id']}", 10, 900):
         return templates.TemplateResponse(
             request, "settings_account.html",
-            {"error": "Too many attempts. Please wait a few minutes and try again."},
+            {"error": "Too many attempts. Please wait a few minutes and try again.",
+             "other_sessions": _other_session_count(request, current_user["id"])},
             status_code=429,
         )
 

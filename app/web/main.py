@@ -7,11 +7,10 @@ from fastapi import FastAPI, Request
 from fastapi.responses import RedirectResponse
 from psycopg_pool import ConnectionPool
 from starlette.middleware.sessions import SessionMiddleware
-from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app import db
 from app.scheduler import catch_up_missed_run, create_scheduler
-from app.web.auth import UserContextMiddleware, hash_password
+from app.web.auth import SESSION_MAX_AGE_S, UserContextMiddleware, hash_password
 from app.web.config_checks import (
     public_base_url,
     session_cookie_secure,
@@ -23,11 +22,13 @@ from app.web.routes_dashboard import router as dashboard_router
 from app.web.routes_guide import router as guide_router
 from app.web.routes_jobs import router as jobs_router
 from app.web.routes_pwa import router as pwa_router
+from app.web.routes_recipients import router as recipients_router
 from app.web.routes_settings import router as settings_router
 from app.web.routes_sources import router as sources_router
 from app.web.routes_users import router as users_router
 from app.web.security_headers import SecurityHeadersMiddleware
 from app.web.static_files import CachedStaticFiles
+from app.web.trusted_hosts import EnvTrustedHostMiddleware
 
 logger = logging.getLogger(__name__)
 
@@ -82,6 +83,13 @@ async def lifespan(app: FastAPI):
                 "Set ADMIN_USERNAME and ADMIN_PASSWORD (or ADMIN_PASSWORD_HASH)."
             )
 
+    # The plaintext bootstrap password is only needed for the seed above;
+    # don't keep it in the process environment for the life of the server
+    # (#330). It still shows in `docker inspect` and Portainer, so after the
+    # first start prefer ADMIN_PASSWORD_HASH and drop ADMIN_PASSWORD there.
+    if os.environ.pop("ADMIN_PASSWORD", None):
+        logger.info("ADMIN_PASSWORD read and removed from the process environment.")
+
     app.state.pool = pool
     app.state.secret_key = _resolve_secret_key()
     app.state.tz = tz
@@ -91,8 +99,9 @@ async def lifespan(app: FastAPI):
 
     if public_base_url() is None:
         logger.warning(
-            "PUBLIC_BASE_URL is not set — password-reset emails are disabled. "
-            "Set PUBLIC_BASE_URL to the canonical public URL of this instance."
+            "PUBLIC_BASE_URL is not set — password-reset emails are disabled, and "
+            "invite links and the accepted Host header fall back to whatever the "
+            "request says. Set PUBLIC_BASE_URL to the canonical public URL of this instance."
         )
 
     yield
@@ -110,19 +119,14 @@ app = FastAPI(title="CareerSpyder", lifespan=lifespan)
 # Register SecurityHeaders last (outermost), UserContext first (innermost, runs after Session).
 app.add_middleware(UserContextMiddleware)
 app.add_middleware(
-    SessionMiddleware, secret_key=_resolve_secret_key(), max_age=7 * 24 * 3600,
+    SessionMiddleware, secret_key=_resolve_secret_key(), max_age=SESSION_MAX_AGE_S,
     same_site="lax", https_only=session_cookie_secure(public_base_url()),
 )
 app.add_middleware(OriginCheckMiddleware)
 app.add_middleware(SecurityHeadersMiddleware)
 
-_ALLOWED_HOSTS_RAW = os.environ.get("ALLOWED_HOSTS", "")
-_ALLOWED_HOSTS: list[str] = (
-    [h.strip() for h in _ALLOWED_HOSTS_RAW.split(",") if h.strip()]
-    if _ALLOWED_HOSTS_RAW
-    else ["*"]
-)
-app.add_middleware(TrustedHostMiddleware, allowed_hosts=_ALLOWED_HOSTS)
+# ALLOWED_HOSTS, or PUBLIC_BASE_URL's host + localhost when unset (#334).
+app.add_middleware(EnvTrustedHostMiddleware)
 
 app.mount(
     "/static",
@@ -138,6 +142,7 @@ app.include_router(settings_router)
 app.include_router(guide_router)
 app.include_router(users_router)
 app.include_router(pwa_router)
+app.include_router(recipients_router)
 
 
 @app.exception_handler(401)

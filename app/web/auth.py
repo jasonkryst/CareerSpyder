@@ -1,6 +1,7 @@
 """Session helpers, FastAPI dependencies, and password utilities for auth."""
 import hashlib
 import logging
+import os
 
 import bcrypt as _bcrypt
 import psycopg
@@ -40,9 +41,39 @@ def password_fingerprint(pw_hash: str) -> str:
     return hashlib.sha256(pw_hash.encode()).hexdigest()[:16]
 
 
+# Matches SessionMiddleware's cookie max_age in main.py; enforced server-side
+# too, so a cookie can't outlive it by being re-signed (#326).
+SESSION_MAX_AGE_S = 7 * 24 * 3600
+
+
+def session_idle_seconds() -> int:
+    """SESSION_IDLE_HOURS (default 0 = off): sign out a session unused for
+    that long. Read per call so it can change without a restart in tests."""
+    try:
+        hours = float(os.environ.get("SESSION_IDLE_HOURS", "0") or 0)
+    except ValueError:
+        return 0
+    return max(0, int(hours * 3600))
+
+
 def start_session(request: Request, user_with_hash: dict) -> None:
+    """Begin a fresh session: anything already in the cookie is discarded and
+    a new server-side session id is issued (#326)."""
+    with request.app.state.pool.connection() as conn:
+        session_id = db.create_session(conn, user_with_hash["id"])
+    request.session.clear()
     request.session["user_id"] = user_with_hash["id"]
     request.session["pw_fp"] = password_fingerprint(user_with_hash["password_hash"])
+    request.session["sid"] = session_id
+
+
+def end_session(request: Request) -> None:
+    """Revoke this browser's session server-side and clear its cookie (#326)."""
+    user_id, session_id = request.session.get("user_id"), request.session.get("sid")
+    if user_id and session_id:
+        with request.app.state.pool.connection() as conn:
+            db.delete_session(conn, user_id, session_id)
+    request.session.clear()
 
 
 def load_session_user(request: Request) -> dict | None:
@@ -51,10 +82,15 @@ def load_session_user(request: Request) -> dict | None:
     user_id = request.session.get("user_id")
     if not user_id:
         return None
+    session_id = request.session.get("sid")
     with request.app.state.pool.connection() as conn:
         user = db.get_user_by_id_with_hash(conn, user_id)
+        session_ok = isinstance(session_id, str) and bool(session_id) and user is not None and db.session_is_valid(
+            conn, user_id, session_id,
+            max_age_s=SESSION_MAX_AGE_S, idle_s=session_idle_seconds(),
+        )
     if (
-        user is None or not user["is_active"]
+        user is None or not user["is_active"] or not session_ok
         or request.session.get("pw_fp") != password_fingerprint(user["password_hash"])
     ):
         request.session.clear()

@@ -237,7 +237,11 @@ document.getElementById("test-results-next").addEventListener("click", () => {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ url }),
       });
-      if (!resp.ok) { statusEl.textContent = "Detection request failed."; return; }
+      if (!resp.ok) {
+        const err = await resp.json().catch(() => ({}));
+        statusEl.textContent = typeof err.detail === "string" ? err.detail : "Detection request failed.";
+        return;
+      }
       const data = await resp.json();
 
       if (data.platform_type) {
@@ -305,6 +309,10 @@ document.getElementById("test-results-next").addEventListener("click", () => {
         link.target = "_blank";
         link.rel = "noopener noreferrer";
         statusEl.replaceChildren(link);
+      } else {
+        btn.disabled = false;
+        btn.textContent = "Report as unsupported";
+        statusEl.textContent = typeof data.detail === "string" ? data.detail : "Report request failed.";
       }
     } catch {
       btn.disabled = false;

@@ -20,6 +20,8 @@ def test_users_page_shows_source_and_job_counts_per_user(client, admin_user_id):
 
 def test_invite_link_uses_public_base_url_not_the_host_header(client, monkeypatch):
     monkeypatch.setenv("PUBLIC_BASE_URL", "https://jobs.example.com")
+    # Even if an operator allows any Host, links are built from PUBLIC_BASE_URL.
+    monkeypatch.setenv("ALLOWED_HOSTS", "*")
     resp = client.post(
         "/users/invite", data={"email": "new@test.local"}, headers={"Host": "evil.example"},
     )

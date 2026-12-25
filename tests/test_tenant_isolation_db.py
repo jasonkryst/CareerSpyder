@@ -217,3 +217,35 @@ def test_status_history_is_kept_per_owner(pg_conn, two_users):
     history = db.get_job_status_history(pg_conn, [(alice, KEY), (bob, KEY)])
     assert [e["status"] for e in history[(alice, KEY)]] == ["applied"]
     assert [e["status"] for e in history[(bob, KEY)]] == ["rejected"]
+
+
+# --- #326: sessions belong to one user ---------------------------------------
+
+def test_a_session_id_is_not_valid_for_another_user(pg_conn, two_users):
+    alice, bob = two_users
+    sid = db.create_session(pg_conn, alice)
+    assert not db.session_is_valid(pg_conn, bob, sid, max_age_s=604800, idle_s=0)
+
+
+def test_deleting_another_users_session_does_nothing(pg_conn, two_users):
+    alice, bob = two_users
+    sid = db.create_session(pg_conn, alice)
+    db.delete_session(pg_conn, bob, sid)
+    assert db.session_is_valid(pg_conn, alice, sid, max_age_s=604800, idle_s=0)
+
+
+def test_revoking_all_sessions_only_touches_the_caller(pg_conn, two_users):
+    alice, bob = two_users
+    alice_sid = db.create_session(pg_conn, alice)
+    db.create_session(pg_conn, bob)
+    db.delete_user_sessions(pg_conn, bob)
+    assert db.session_is_valid(pg_conn, alice, alice_sid, max_age_s=604800, idle_s=0)
+    assert db.count_user_sessions(pg_conn, bob) == 0
+
+
+# --- #335: a verified digest recipient belongs to one user -------------------
+
+def test_verifying_a_recipient_for_one_user_does_not_verify_it_for_another(pg_conn, two_users):
+    alice, bob = two_users
+    db.mark_recipient_verified(pg_conn, alice, "friend@example.com")
+    assert db.get_verified_recipients(pg_conn, bob) == set()

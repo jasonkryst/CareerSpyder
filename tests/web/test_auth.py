@@ -611,6 +611,8 @@ def test_login_page_displays_error_flash_with_error_class(unauthed_client):
 
 def test_recovery_link_uses_public_base_url_not_the_host_header(unauthed_client, monkeypatch):
     monkeypatch.setenv("PUBLIC_BASE_URL", "https://jobs.example.com")
+    # Even if an operator allows any Host, links are built from PUBLIC_BASE_URL.
+    monkeypatch.setenv("ALLOWED_HOSTS", "*")
     sent = []
     monkeypatch.setattr("app.web.routes_auth.emailer.send_email", lambda **kw: sent.append(kw))
     resp = unauthed_client.post(

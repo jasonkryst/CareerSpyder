@@ -5,6 +5,35 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [2.5.0] — 2026-12-24
+
+A security hardening release that fixes every finding of the 2026-12-24 audit (#325–#335). **Everyone is signed out once when you upgrade**, because sessions are now recorded server-side. Before upgrading a compose or Portainer stack, check the deployment notes under Changed.
+
+### Added
+
+- **A security audit report.** `docs/audits/2026-12-24-security-audit.md` reviews the application against the OWASP Top 10. It found five Medium and six Low issues, none Critical or High, and lists the areas verified sound. All eleven are fixed in this release.
+- **Server-side sessions (#326).** Signing out now ends the session on the server, so a copied cookie stops working at once. The Account settings page shows how many other browsers are signed in and can sign them all out while keeping this one. The 7-day session lifetime is enforced server-side. An optional idle timeout, `SESSION_IDLE_HOURS`, is off by default. Migration `0009` adds the session table.
+- **Digest recipients must confirm (#335).** A member's digest now goes only to their own account email and to addresses that confirmed through an emailed link, which is valid for 7 days and confirms only on a button press. Confirmation emails are limited to one per address per day and ten per member per day. Imports can't skip the step, and admins are exempt. Migration `0010` adds the recipient table.
+
+### Changed
+
+- **Deployment defaults fail closed (#334).** Check these before you upgrade a stack:
+  - `POSTGRES_PASSWORD` is now required; compose refuses to start without it.
+  - Port 32600 is published on `127.0.0.1` unless you set `BIND_ADDRESS`. Set it when the reverse proxy runs on another host.
+  - When `ALLOWED_HOSTS` is unset, it defaults to `PUBLIC_BASE_URL`'s host plus localhost, so opening the app by bare IP needs the IP added to `ALLOWED_HOSTS`.
+  - The app container drops all Linux capabilities except the five the entrypoint needs. It runs with `no-new-privileges`, a memory limit (`MEM_LIMIT`, default 2g) and a process limit.
+- **Headless Chromium connects through a pinned egress proxy (#327).** Each browser launch gets a loopback proxy that resolves every host once, refuses internal answers, and connects to exactly the vetted address. This closes the DNS-rebinding window for page loads, sub-resources and WebSockets.
+- **Chromium gets a scrubbed environment (#330).** The browser process no longer inherits `SECRET_KEY`, `SMTP_PASSWORD`, `DATABASE_URL` or other secrets. `ADMIN_PASSWORD` is removed from the app's environment once the first admin is seeded.
+- **More response headers (#332).** Responses now carry HSTS on `https://` installs, `Cache-Control: no-store` on pages, CSP `base-uri` and `form-action` restrictions, a `Permissions-Policy`, and `Cross-Origin-Opener-Policy`.
+
+### Fixed
+
+- **Report as unsupported can't be abused (#325).** It is limited to 3 reports an hour per user, and only admins file issues with the server's GitHub token. The reported URL is sanitized and fenced, so it can't inject markdown or mention people.
+- **Per-user limits on endpoints that reach outside (#329).** Source preview, platform detection and uncached location overrides are rate-limited per user. Nominatim lookups are spaced a second apart across the process.
+- **Outbound fetches are bounded (#328).** Each response is capped at 10 MB and each request at 60 seconds in total, including browser-rendered pages. The preview explains when a page was too large or too slow.
+- **Sign-in limits per account and per IPv6 network (#331).** Failed sign-ins are counted per username as well as per IP, and recovery emails per address. IPv6 clients are grouped by /64, and the limiter's memory is bounded.
+- **Stored links and field sizes are validated (#333).** Findly career-site URLs must be http(s), and every external link goes through a scheme filter. Source ids, names, selectors, keyword lists, job notes and the duplicate-of field have length limits. Migration `0008` repairs stored rows that broke these rules.
+
 ## [2.4.5] — 2026-12-10
 
 ### Changed

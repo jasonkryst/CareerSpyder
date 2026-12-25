@@ -9,7 +9,8 @@ from playwright.sync_api import sync_playwright
 from app.adapters.browser import chromium_launch_kwargs
 from app.config import InforSource
 from app.models import Job
-from app.security.ssrf_guard import assert_safe_url, install_ssrf_guard
+from app.security.egress_proxy import EgressProxy
+from app.security.ssrf_guard import assert_safe_url, cap_html, install_ssrf_guard
 
 logger = logging.getLogger(__name__)
 
@@ -214,6 +215,13 @@ def _iter_v2_pages(page, max_pages: int) -> Iterator[str]:
         yield page.locator("#jobListScreen .gridContent").first.inner_html()
 
 
+def _capped_pages(pages: Iterator[str]) -> Iterator[str]:
+    """Each rendered results page goes through the same byte cap as a
+    guarded HTTP response (#328)."""
+    for html in pages:
+        yield cap_html(html)
+
+
 def default_page_iterator(url: str, max_pages: int) -> Iterator[str]:
     """Yields the HTML of each results page from ONE browser session.
 
@@ -222,12 +230,12 @@ def default_page_iterator(url: str, max_pages: int) -> Iterator[str]:
     load failed the whole source (issue #153).
     """
     assert_safe_url(url)
-    with sync_playwright() as p:
-        browser = p.chromium.launch(**chromium_launch_kwargs())
+    with EgressProxy() as proxy, sync_playwright() as p:
+        browser = p.chromium.launch(**chromium_launch_kwargs(proxy_url=proxy.url))
         try:
             page, kind = _open_board(browser, url)
             iter_pages = _iter_v1_pages if kind == "v1" else _iter_v2_pages
-            yield from iter_pages(page, max_pages)
+            yield from _capped_pages(iter_pages(page, max_pages))
         finally:
             browser.close()
 

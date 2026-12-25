@@ -12,7 +12,9 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 
 from app import db, emailer
 from app.security import password_policy
+from app.web import ratelimit
 from app.web.auth import (
+    end_session,
     generate_reset_token,
     hash_password,
     start_session,
@@ -95,12 +97,22 @@ async def login(request: Request):
             status_code=400,
         )
 
+    # Per-username throttle (#331): counts failures only, from any address,
+    # so a distributed guesser can't dodge it by rotating IPs. Unknown
+    # usernames are keyed the same way so the 429 doesn't reveal which exist.
+    user_key = f"login-user:{username.casefold()}"
+    user_wait = ratelimit.peek(user_key, ratelimit.LOGIN_USER_MAX, ratelimit.LOGIN_USER_WINDOW_S)
+    if user_wait:
+        logger.info("Per-username sign-in limit reached; retry in %ss", user_wait)
+        return _too_many(request, "login.html", "Too many sign-in attempts.", user_wait)
+
     with request.app.state.pool.connection() as conn:
         user = db.get_user_by_username(conn, username)
 
     stored_hash = user["password_hash"] if user is not None else _DUMMY_HASH
     password_ok = await run_in_threadpool(verify_password, password, stored_hash)
     if user is None or not user["is_active"] or not password_ok:
+        ratelimit.record(user_key, ratelimit.LOGIN_USER_WINDOW_S)
         return templates.TemplateResponse(
             request, "login.html",
             {"error": "Invalid username or password.", "next": next_url},
@@ -113,8 +125,8 @@ async def login(request: Request):
 
 
 @router.post("/logout")
-async def logout(request: Request):
-    request.session.clear()
+def logout(request: Request):
+    end_session(request)
     return RedirectResponse(url="/login", status_code=303)
 
 
@@ -157,7 +169,11 @@ async def account_recovery(request: Request, background_tasks: BackgroundTasks):
             "Account recovery requested but PUBLIC_BASE_URL is not set; refusing to "
             "build a reset link from the request's Host header."
         )
-    elif user_with_hash and smtp and smtp.get("smtp_host"):
+    elif user_with_hash and smtp and smtp.get("smtp_host") and ratelimit.check(
+        # Per-address cap (#331), so many IPs can't mail-bomb one user. The
+        # response below is the same whether or not this trips.
+        f"recovery-email:{email}", ratelimit.RECOVERY_EMAIL_MAX, ratelimit.RECOVERY_EMAIL_WINDOW_S,
+    ):
         token = generate_reset_token(
             request.app.state.secret_key,
             user_with_hash["id"],

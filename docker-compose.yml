@@ -5,7 +5,7 @@ services:
     environment:
       POSTGRES_DB: careerspyder
       POSTGRES_USER: careerspyder
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-dev}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
     volumes:
       - ./data/postgres:/var/lib/postgresql/data
     healthcheck:
@@ -21,10 +21,29 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+    # Loopback by default so the plain-HTTP port isn't reachable from the LAN,
+    # bypassing the reverse proxy's TLS (#334). If the proxy runs on another
+    # host (e.g. NPM in its own LXC/VM), set BIND_ADDRESS to the interface it
+    # connects to -- and firewall the port to the proxy's IP.
     ports:
-      - "32600:8080"
+      - "${BIND_ADDRESS:-127.0.0.1}:32600:8080"
+    # Container hardening (#334). The entrypoint starts as root only to chown
+    # /app/config and then drops to uid 1000 via setpriv -- these are exactly
+    # the capabilities it needs. mem_limit also bounds a runaway scrape.
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETUID
+      - SETGID
+    mem_limit: ${MEM_LIMIT:-2g}
+    pids_limit: 512
     environment:
-      DATABASE_URL: postgresql://careerspyder:${POSTGRES_PASSWORD:-dev}@postgres:5432/careerspyder
+      DATABASE_URL: postgresql://careerspyder:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/careerspyder
       SMTP_PASSWORD: ${SMTP_PASSWORD}
       SMTP_HOST: ${SMTP_HOST:-}
       SMTP_PORT: ${SMTP_PORT:-587}
@@ -48,3 +67,4 @@ services:
       CHECK_BREACHED_PASSWORDS: ${CHECK_BREACHED_PASSWORDS:-}
       PASSWORD_MIN_LENGTH: ${PASSWORD_MIN_LENGTH:-}
       GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      SESSION_IDLE_HOURS: ${SESSION_IDLE_HOURS:-}

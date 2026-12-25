@@ -1,4 +1,5 @@
 import json
+import secrets
 import uuid
 from datetime import UTC, date, datetime
 
@@ -800,7 +801,10 @@ def get_user_by_id_with_hash(conn: psycopg.Connection, user_id: str) -> dict | N
 
 
 def update_password(conn: psycopg.Connection, user_id: str, new_hash: str) -> None:
+    """Set a new password hash and revoke every session of that user (#326);
+    a caller that keeps the user signed in starts a fresh session after."""
     conn.execute("UPDATE users SET password_hash = %s WHERE id = %s", (new_hash, user_id))
+    conn.execute("DELETE FROM user_sessions WHERE user_id = %s", (user_id,))
     conn.commit()
 
 
@@ -848,7 +852,122 @@ def list_users(conn: psycopg.Connection) -> list[dict]:
 
 def deactivate_user(conn: psycopg.Connection, user_id: str) -> None:
     conn.execute("UPDATE users SET is_active = FALSE WHERE id = %s", (user_id,))
+    conn.execute("DELETE FROM user_sessions WHERE user_id = %s", (user_id,))
     conn.commit()
+
+
+# ---------------------------------------------------------------------------
+# Sessions (#326) -- every query is scoped by user_id
+# ---------------------------------------------------------------------------
+
+# Sessions older than this are pruned when the same user signs in again.
+_SESSION_PRUNE_AFTER = "30 days"
+# last_seen_at is refreshed at most this often, so a busy page doesn't write
+# on every request.
+_SESSION_TOUCH_EVERY = "5 minutes"
+
+
+def create_session(conn: psycopg.Connection, user_id: str) -> str:
+    """Record a new session for `user_id` and return its random id."""
+    session_id = secrets.token_urlsafe(32)
+    conn.execute(
+        "DELETE FROM user_sessions WHERE user_id = %s AND created_at < NOW() - %s::interval",
+        (user_id, _SESSION_PRUNE_AFTER),
+    )
+    conn.execute("INSERT INTO user_sessions (id, user_id) VALUES (%s, %s)", (session_id, user_id))
+    conn.commit()
+    return session_id
+
+
+def session_is_valid(
+    conn: psycopg.Connection, user_id: str, session_id: str, *, max_age_s: int, idle_s: int,
+) -> bool:
+    """True if `session_id` is a live session of `user_id`: not revoked, no
+    older than `max_age_s`, and -- when `idle_s` > 0 -- used within the last
+    `idle_s` seconds. Refreshes last_seen_at when it's stale."""
+    row = conn.execute(
+        "SELECT created_at > NOW() - make_interval(secs => %s), "
+        "       (%s = 0 OR last_seen_at > NOW() - make_interval(secs => %s)), "
+        "       last_seen_at < NOW() - %s::interval "
+        "FROM user_sessions WHERE id = %s AND user_id = %s",
+        (max_age_s, idle_s, idle_s, _SESSION_TOUCH_EVERY, session_id, user_id),
+    ).fetchone()
+    if row is None:
+        return False
+    fresh, active, stale_touch = row
+    if not (fresh and active):
+        return False
+    if stale_touch:
+        conn.execute(
+            "UPDATE user_sessions SET last_seen_at = NOW() WHERE id = %s AND user_id = %s",
+            (session_id, user_id),
+        )
+        conn.commit()
+    return True
+
+
+def delete_session(conn: psycopg.Connection, user_id: str, session_id: str) -> None:
+    conn.execute("DELETE FROM user_sessions WHERE id = %s AND user_id = %s", (session_id, user_id))
+    conn.commit()
+
+
+def delete_user_sessions(
+    conn: psycopg.Connection, user_id: str, *, except_session_id: str | None = None,
+) -> int:
+    """Revoke all of `user_id`'s sessions, optionally keeping one. Returns
+    how many were removed."""
+    cur = conn.execute(
+        "DELETE FROM user_sessions WHERE user_id = %s AND id IS DISTINCT FROM %s",
+        (user_id, except_session_id),
+    )
+    conn.commit()
+    return cur.rowcount
+
+
+def count_user_sessions(conn: psycopg.Connection, user_id: str) -> int:
+    row = conn.execute("SELECT COUNT(*) FROM user_sessions WHERE user_id = %s", (user_id,)).fetchone()
+    return int(row[0]) if row else 0
+
+
+# ---------------------------------------------------------------------------
+# Digest recipients (#335) -- every query is scoped by user_id
+# ---------------------------------------------------------------------------
+
+def get_verified_recipients(conn: psycopg.Connection, user_id: str) -> set[str]:
+    rows = conn.execute(
+        "SELECT email FROM digest_recipients WHERE user_id = %s AND verified_at IS NOT NULL",
+        (user_id,),
+    ).fetchall()
+    return {r[0] for r in rows}
+
+
+def mark_recipient_verified(conn: psycopg.Connection, user_id: str, email: str) -> None:
+    conn.execute(
+        "INSERT INTO digest_recipients (user_id, email, verified_at) VALUES (%s, %s, NOW()) "
+        "ON CONFLICT (user_id, email) DO UPDATE "
+        "SET verified_at = COALESCE(digest_recipients.verified_at, NOW())",
+        (user_id, normalize_email(email)),
+    )
+    conn.commit()
+
+
+def claim_recipient_confirmation(
+    conn: psycopg.Connection, user_id: str, email: str, resend_after: str = "24 hours",
+) -> bool:
+    """Atomically decide whether to email a confirmation to `email` now: True
+    (and stamp last_sent_at) unless it's already verified or one went out
+    within `resend_after`."""
+    row = conn.execute(
+        "INSERT INTO digest_recipients (user_id, email, last_sent_at) VALUES (%s, %s, NOW()) "
+        "ON CONFLICT (user_id, email) DO UPDATE SET last_sent_at = NOW() "
+        "WHERE digest_recipients.verified_at IS NULL AND ("
+        "  digest_recipients.last_sent_at IS NULL "
+        "  OR digest_recipients.last_sent_at < NOW() - %s::interval) "
+        "RETURNING 1",
+        (user_id, normalize_email(email), resend_after),
+    ).fetchone()
+    conn.commit()
+    return row is not None
 
 
 # ---------------------------------------------------------------------------

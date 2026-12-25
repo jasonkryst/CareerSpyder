@@ -34,6 +34,24 @@ logger = logging.getLogger(__name__)
 _lock = threading.Lock()
 _buckets: dict[str, deque[float]] = defaultdict(deque)
 
+# Bounded memory (#331): every distinct client address makes a key, so an
+# attacker rotating source addresses would otherwise grow this dict forever.
+# Every _SWEEP_EVERY recorded hits, keys whose newest attempt is older than
+# the longest window any caller uses are dropped; past _MAX_KEYS the keys
+# with the oldest newest-attempt are evicted, so an active bucket survives.
+_MAX_WINDOW_S = 86400
+_SWEEP_EVERY = 1024
+_MAX_KEYS = 50_000
+_hits_since_sweep = 0
+
+# Per-account and per-target throttles for the unauthenticated auth
+# endpoints (#331), on top of the per-IP ones: a distributed attacker gets
+# a fresh per-IP bucket from every address, but not a fresh username.
+LOGIN_USER_MAX = 20
+LOGIN_USER_WINDOW_S = 3600
+RECOVERY_EMAIL_MAX = 3
+RECOVERY_EMAIL_WINDOW_S = 3600
+
 _Network = ipaddress.IPv4Network | ipaddress.IPv6Network
 
 
@@ -111,21 +129,90 @@ def _client_ip(request: Request) -> str:
     return direct
 
 
+def client_key(ip: str) -> str:
+    """The rate-limit identity for a client address (#331).
+
+    An IPv6 host normally controls a whole /64, so keying on the full
+    address would hand it 2**64 fresh buckets; IPv6 addresses are grouped by
+    their /64. IPv4-mapped IPv6 is unwrapped to the IPv4 address. Anything
+    unparseable is returned unchanged."""
+    try:
+        addr = ipaddress.ip_address(ip.strip())
+    except ValueError:
+        return ip
+    if isinstance(addr, ipaddress.IPv6Address):
+        if addr.ipv4_mapped is not None:
+            return str(addr.ipv4_mapped)
+        return str(ipaddress.ip_network(f"{addr}/64", strict=False))
+    return str(addr)
+
+
+def _wait_locked(key: str, max_attempts: int, window_seconds: int, now: float) -> int:
+    """Seconds until one more attempt is allowed (0 = allowed). Prunes expired
+    timestamps and drops the key once its bucket is empty. Caller holds _lock."""
+    dq = _buckets.get(key)
+    if dq is None:
+        return 0
+    cutoff = now - window_seconds
+    while dq and dq[0] < cutoff:
+        dq.popleft()
+    if not dq:
+        del _buckets[key]
+        return 0
+    if len(dq) >= max_attempts:
+        return max(1, math.ceil(dq[0] + window_seconds - now))
+    return 0
+
+
+def _record_locked(key: str, now: float) -> None:
+    global _hits_since_sweep
+    _buckets[key].append(now)
+    _hits_since_sweep += 1
+    if _hits_since_sweep >= _SWEEP_EVERY or len(_buckets) > _MAX_KEYS:
+        _sweep_locked(now)
+
+
+def _sweep_locked(now: float) -> None:
+    global _hits_since_sweep
+    _hits_since_sweep = 0
+    cutoff = now - _MAX_WINDOW_S
+    for key in [k for k, dq in _buckets.items() if not dq or dq[-1] < cutoff]:
+        del _buckets[key]
+    excess = len(_buckets) - _MAX_KEYS
+    if excess > 0:
+        oldest = sorted(_buckets, key=lambda k: _buckets[k][-1])[:excess]
+        for key in oldest:
+            del _buckets[key]
+
+
+def peek(key: str, max_attempts: int, window_seconds: int) -> int:
+    """Like hit, but never records: 0 if allowed, else seconds to wait.
+    Pair with record() to count only some outcomes (e.g. failed logins)."""
+    with _lock:
+        return _wait_locked(key, max_attempts, window_seconds, monotonic())
+
+
+def record(key: str, window_seconds: int) -> None:
+    """Record an attempt without checking the limit (see peek)."""
+    now = monotonic()
+    with _lock:
+        _wait_locked(key, 1 << 30, window_seconds, now)  # prune only
+        _record_locked(key, now)
+
+
 def hit(key: str, max_attempts: int, window_seconds: int) -> int:
     """Record an attempt. Return 0 if allowed, else whole seconds (≥1) until
     the oldest attempt in the window expires and one more is allowed.
 
     Timestamps use the monotonic clock so they are immune to clock changes.
+    A blocked attempt is not recorded.
     """
     now = monotonic()
-    cutoff = now - window_seconds
     with _lock:
-        dq = _buckets[key]
-        while dq and dq[0] < cutoff:
-            dq.popleft()
-        if len(dq) >= max_attempts:
-            return max(1, math.ceil(dq[0] + window_seconds - now))
-        dq.append(now)
+        wait = _wait_locked(key, max_attempts, window_seconds, now)
+        if wait:
+            return wait
+        _record_locked(key, now)
         return 0
 
 
@@ -139,7 +226,7 @@ def check(key: str, max_attempts: int, window_seconds: int) -> bool:
 
 def retry_after(request: Request, endpoint: str, max_attempts: int, window_seconds: int) -> int:
     """Like rate_limit, but return 0 if allowed or the seconds to wait."""
-    ip = _client_ip(request)
+    ip = client_key(_client_ip(request))
     wait = hit(f"{endpoint}:{ip}", max_attempts, window_seconds)
     if wait:
         logger.info("Rate limit reached for %s from %s; retry in %ss", endpoint, ip, wait)
@@ -159,7 +246,8 @@ def wait_message(seconds: int) -> str:
 
 def clear() -> None:
     """Clear all rate-limit buckets. Call from test fixtures to isolate tests."""
-    global _warned_untrusted_xff
+    global _warned_untrusted_xff, _hits_since_sweep
     with _lock:
         _buckets.clear()
         _warned_untrusted_xff = False
+        _hits_since_sweep = 0

@@ -3,7 +3,8 @@
 Open GitHub issues ranked by **impact × complexity**. Work top-down; re-tier
 when issues are opened/closed (see "Maintaining this list" at the bottom).
 
-**Last reviewed:** 2026-11-16 (branch `fix/291-signin-proxy-recovery`, v2.4.0)
+**Last reviewed:** 2026-12-24 (branch `docs/security-audit-2026-12-24`, v2.5.0). The eleven security-audit issues
+(#325–#335) were filed and fixed on this branch, so they no longer appear in the ranked list below.
 
 ## Rubric
 
@@ -32,6 +33,13 @@ when issues are opened/closed (see "Maintaining this list" at the bottom).
 | 4 | [#91](https://github.com/jasonkryst/CareerSpyder/issues/91) | Auto-dedup engine for secondary sources | M | L |
 
 Untracked limitations (no issue filed) live in [ROADMAP.md](../ROADMAP.md).
+
+### #325–#335 — 2026-12-24 security audit (resolved in v2.5.0)
+Five Medium and six Low findings, none Critical or High, all fixed in v2.5.0. Full write-up, OWASP mapping and the
+verified-good list are in [docs/audits/2026-12-24-security-audit.md](audits/2026-12-24-security-audit.md),
+with notes for the NPM / Portainer / Proxmox deployment. Some of the hardening is also
+configuration on the deployment side: NPM's HSTS toggle (#332), a narrower `TRUSTED_PROXIES` (#331),
+Proxmox firewall rules for port 32600 (#334), and removing `ADMIN_PASSWORD` from the Portainer stack (#330).
 
 ### #240 — Pipeline security · H / XS
 Mostly in place already: the active "Default Branch Protection" ruleset on

@@ -86,6 +86,13 @@
       </div>
     </template>
     <button type="button" id="add-recipient">Add another</button>
+    {% if pending_recipients %}
+    <div class="hint" role="status">
+      <strong>Awaiting confirmation:</strong> {{ pending_recipients | join(", ") }}.
+      Digests go to your account email and to addresses that confirmed through the link
+      we emailed them.
+    </div>
+    {% endif %}
   </fieldset>
 </div>
 

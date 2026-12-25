@@ -1,11 +1,12 @@
 import json
 import os
+import re
 import threading
 import uuid
 from typing import Annotated, Literal
 from urllib.parse import urlparse
 
-from pydantic import AfterValidator, BaseModel, Field
+from pydantic import AfterValidator, BaseModel, BeforeValidator, Field
 
 # Serializes all read-modify-write cycles on sources.json within a process.
 # A single FastAPI process can receive concurrent requests (two browser tabs,
@@ -25,34 +26,62 @@ def _require_http_scheme(url: str) -> str:
 # addresses, re-checked after redirects) lives in app/security/ssrf_guard.py
 # and runs at request time, since DNS resolution doesn't belong in a
 # pydantic validator.
-HttpUrlStr = Annotated[str, Field(min_length=1), AfterValidator(_require_http_scheme)]
+HttpUrlStr = Annotated[
+    str, Field(min_length=1, max_length=2048), AfterValidator(_require_http_scheme),
+]
+
+# Size limits on stored source fields (#333). Generous enough for any real
+# board; their job is to stop a form post or an import from storing
+# megabytes in one field.
+_SOURCE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+ShortStr = Annotated[str, Field(max_length=200)]
+TokenStr = Annotated[str, Field(min_length=1, max_length=200)]
+SelectorStr = Annotated[str, Field(min_length=1, max_length=1000)]
+KeywordList = Annotated[list[ShortStr], Field(max_length=200)]
+
+
+def _new_source_id() -> str:
+    return uuid.uuid4().hex[:12]
+
+
+def _valid_source_id(value: object) -> object:
+    """Source ids end up in URL paths (``/sources/<id>/edit``) and come from
+    user-supplied imports (#333). Anything other than a short slug -- path
+    separators, spaces, markup, huge strings -- is replaced with a fresh id,
+    the same way import already re-ids another user's id."""
+    if isinstance(value, str) and _SOURCE_ID_RE.match(value):
+        return value
+    return _new_source_id()
+
+
+SourceId = Annotated[str, BeforeValidator(_valid_source_id)]
 
 
 class BaseSource(BaseModel):
-    id: str = Field(default_factory=lambda: uuid.uuid4().hex[:12])
-    name: str
-    company: str | None = None
+    id: SourceId = Field(default_factory=_new_source_id)
+    name: ShortStr
+    company: ShortStr | None = None
     secondary: bool = False
     enabled: bool = True
-    include_keywords: list[str] = Field(default_factory=list)
-    exclude_keywords: list[str] = Field(default_factory=list)
+    include_keywords: KeywordList = Field(default_factory=list)
+    exclude_keywords: KeywordList = Field(default_factory=list)
 
 
 class GreenhouseSource(BaseSource):
     type: Literal["greenhouse"]
-    board_token: str = Field(min_length=1)
+    board_token: TokenStr
 
 
 class LeverSource(BaseSource):
     type: Literal["lever"]
-    board_token: str = Field(min_length=1)
+    board_token: TokenStr
 
 
 class Selectors(BaseModel):
-    job_card: str = Field(min_length=1)
-    title: str = Field(min_length=1)
-    link: str = Field(min_length=1)
-    location: str | None = None
+    job_card: SelectorStr
+    title: SelectorStr
+    link: SelectorStr
+    location: Annotated[str, Field(max_length=1000)] | None = None
 
 
 class GenericHtmlSource(BaseSource):
@@ -80,7 +109,7 @@ class InforSource(BaseSource):
 
 class HealthcareSource(BaseSource):
     type: Literal["healthcaresource"]
-    site_id: str = Field(min_length=1)
+    site_id: TokenStr
 
 
 class TalentBrewSource(BaseSource):
@@ -98,13 +127,14 @@ class WorkdaySource(BaseSource):
 class PhenomPeopleSource(BaseSource):
     type: Literal["phenompeople"]
     career_site_url: HttpUrlStr
-    state: str | None = None
+    state: ShortStr | None = None
 
 
 class FindlySource(BaseSource):
     type: Literal["findly"]
-    org_id: str = Field(min_length=1)
-    career_site_url: str = Field(min_length=1)
+    org_id: TokenStr
+    # Plain str before #333, so a javascript: URL could be stored.
+    career_site_url: HttpUrlStr
     max_pages: int = 20
 
 

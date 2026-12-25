@@ -121,3 +121,83 @@ def test_migration_0007_lowercases_emails_and_skips_collisions(pg_dsn):
         assert invite_email == "invitee@x.test"
     finally:
         command.upgrade(cfg, "head")
+
+
+def test_migration_0008_repairs_findly_urls_and_invalid_source_ids(pg_dsn):
+    import json as _json
+    cfg = _cfg(pg_dsn)
+    command.downgrade(cfg, "0007")
+    try:
+        with psycopg.connect(pg_dsn) as conn:
+            user = db.create_user(conn, "u0008", "u0008@test.local", "x")
+            rows = [
+                ("goodid000001", "findly", {"type": "findly", "id": "goodid000001", "name": "Bare",
+                                            "org_id": "1", "career_site_url": "careers.aah.org"}),
+                ("goodid000002", "findly", {"type": "findly", "id": "goodid000002", "name": "Js",
+                                            "org_id": "1", "career_site_url": "javascript:alert(1)"}),
+                ("goodid000003", "findly", {"type": "findly", "id": "goodid000003", "name": "Ok",
+                                            "org_id": "1", "career_site_url": "https://ok.example"}),
+                ("../bad id", "greenhouse", {"type": "greenhouse", "id": "../bad id", "name": "Bad",
+                                             "board_token": "g"}),
+            ]
+            for sid, typ, config in rows:
+                conn.execute(
+                    "INSERT INTO sources (id, user_id, type, name, config) VALUES (%s, %s, %s, %s, %s)",
+                    (sid, user["id"], typ, config["name"], _json.dumps(config)),
+                )
+            conn.execute(
+                "INSERT INTO jobs (key, title, url, source_name, source_id, first_seen_at, user_id) "
+                "VALUES ('k', 'T', 'https://x.test', 'Bad', '../bad id', NOW()::text, %s)",
+                (user["id"],),
+            )
+            conn.commit()
+        command.upgrade(cfg, "0008")
+        with psycopg.connect(pg_dsn) as conn:
+            urls = dict(conn.execute(
+                "SELECT name, config->>'career_site_url' FROM sources WHERE type = 'findly'"
+            ).fetchall())
+            bad = conn.execute("SELECT id, config->>'id' FROM sources WHERE name = 'Bad'").fetchone()
+            job_source = conn.execute("SELECT source_id FROM jobs WHERE key = 'k'").fetchone()[0]
+            sources = db.list_sources(conn, user["id"])  # every row loads cleanly now
+        assert urls == {"Bare": "https://careers.aah.org", "Js": "https://alert(1)", "Ok": "https://ok.example"}
+        assert bad[0] == bad[1] and bad[0] != "../bad id"
+        assert _re_id(bad[0])
+        assert job_source == bad[0]
+        assert len(sources) == 4
+    finally:
+        command.upgrade(cfg, "head")
+
+
+def _re_id(value: str) -> bool:
+    import re
+    return re.fullmatch(r"[A-Za-z0-9_-]{1,64}", value) is not None
+
+
+def test_migration_0009_adds_user_sessions_and_downgrades_cleanly(pg_dsn):
+    cfg = _cfg(pg_dsn)
+    command.downgrade(cfg, "0008")
+    try:
+        with psycopg.connect(pg_dsn) as conn:
+            assert conn.execute("SELECT to_regclass('public.user_sessions')").fetchone()[0] is None
+        command.upgrade(cfg, "0009")
+        with psycopg.connect(pg_dsn) as conn:
+            user = db.create_user(conn, "u0009", "u0009@test.local", "x")
+            sid = db.create_session(conn, user["id"])
+            assert db.session_is_valid(conn, user["id"], sid, max_age_s=604800, idle_s=0)
+    finally:
+        command.upgrade(cfg, "head")
+
+
+def test_migration_0010_adds_digest_recipients_and_downgrades_cleanly(pg_dsn):
+    cfg = _cfg(pg_dsn)
+    command.downgrade(cfg, "0009")
+    try:
+        with psycopg.connect(pg_dsn) as conn:
+            assert conn.execute("SELECT to_regclass('public.digest_recipients')").fetchone()[0] is None
+        command.upgrade(cfg, "0010")
+        with psycopg.connect(pg_dsn) as conn:
+            user = db.create_user(conn, "u0010", "u0010@test.local", "x")
+            db.mark_recipient_verified(conn, user["id"], "f@example.com")
+            assert db.get_verified_recipients(conn, user["id"]) == {"f@example.com"}
+    finally:
+        command.upgrade(cfg, "head")

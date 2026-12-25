@@ -12,6 +12,7 @@ from app.geocoding.base import GeocoderTransientError
 from app.geocoding.factory import get_geocoder
 from app.models import JOB_STATUSES as STATUSES
 from app.textutils import safe_url_scheme
+from app.web import ratelimit
 from app.web.auth import require_user
 from app.web.flash import flash_redirect
 from app.web.pagination import paginate
@@ -21,6 +22,13 @@ from app.web.templating import templates
 router = APIRouter()
 
 PAGE_SIZE = 25
+
+# Uncached location overrides each make a live geocoder (Nominatim) request,
+# so they get a per-user limit (#329) on top of the geocoder's global pacing.
+LOCATION_OVERRIDE_LIMIT, LOCATION_OVERRIDE_WINDOW_S = 30, 600
+MAX_LOCATION_LENGTH = 200
+MAX_NOTES_LENGTH = 5000
+MAX_DUPLICATE_OF_LENGTH = 500
 
 
 def _age_days(first_seen_at: str, removed_at: str | None) -> int:
@@ -341,6 +349,8 @@ async def update_job_duplicate(
 
     if not key:
         raise HTTPException(status_code=400, detail="Missing job key")
+    if duplicate_of is not None and len(duplicate_of) > MAX_DUPLICATE_OF_LENGTH:
+        raise HTTPException(status_code=400, detail="Duplicate reference is too long")
 
     with request.app.state.pool.connection() as conn:
         try:
@@ -372,6 +382,8 @@ async def update_job_notes(
     if not key:
         raise HTTPException(status_code=400, detail="Missing job key")
     notes = _form_str(form, "notes")
+    if len(notes) > MAX_NOTES_LENGTH:
+        raise HTTPException(status_code=400, detail=f"Notes can be at most {MAX_NOTES_LENGTH} characters.")
     try:
         with request.app.state.pool.connection() as conn:
             db.set_job_notes(conn, current_user["id"], key, notes)
@@ -394,6 +406,9 @@ async def update_location_override(
     if not key:
         raise HTTPException(status_code=400, detail="Missing job key")
 
+    if len(location) > MAX_LOCATION_LENGTH:
+        raise HTTPException(status_code=400, detail="Location is too long")
+
     if not location:
         with request.app.state.pool.connection() as conn:
             try:
@@ -404,6 +419,12 @@ async def update_location_override(
 
     with request.app.state.pool.connection() as conn:
         cached = db.get_geocoded_location(conn, location)
+
+    if cached is None and not ratelimit.check(
+        f"location-override:{current_user['id']}", LOCATION_OVERRIDE_LIMIT, LOCATION_OVERRIDE_WINDOW_S,
+    ):
+        # Only uncached lookups count: they're the ones that reach Nominatim (#329).
+        raise HTTPException(status_code=429, detail="Too many location lookups. Try again in a few minutes.")
 
     if cached is not None:
         display_name, city, region, country = (

@@ -105,3 +105,14 @@ def owner_id_for(conn) -> str:
     per user since migration 0003, so tests that save jobs need an owner."""
     user = db.get_user_by_username(conn, "admin")
     return user["id"] if user is not None else seed_admin(conn)["id"]
+
+
+@pytest.fixture(autouse=True)
+def _no_real_nominatim_throttle_sleep(monkeypatch):
+    """The process-wide Nominatim throttle (#329) would otherwise add real
+    one-second sleeps between back-to-back geocode() calls in unrelated tests.
+    Tests of the throttle itself patch ``_sleep`` and ``_monotonic`` again."""
+    from app.geocoding import nominatim
+    monkeypatch.setattr(nominatim, "_sleep", lambda _s: None, raising=False)
+    monkeypatch.setattr(nominatim, "_last_request_at", None, raising=False)
+    yield

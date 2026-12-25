@@ -8,9 +8,10 @@ Environment variables, the per-type source field reference, and how secrets are 
 
 | Variable | Required | Purpose |
 |---|---|---|
-| `DATABASE_URL` | Yes | PostgreSQL DSN, e.g. `postgresql://user:pass@host:5432/careerspyder`. The provided `docker-compose.yml` builds this from `POSTGRES_PASSWORD`. |
+| `DATABASE_URL` | Yes | PostgreSQL DSN, e.g. `postgresql://user:pass@host:5432/careerspyder`. The provided compose files build this from `POSTGRES_PASSWORD`. |
+| `POSTGRES_PASSWORD` | Yes (compose) | The database password. Both compose files refuse to start without it (there is no default). |
 | `ADMIN_USERNAME` | Yes (first boot) | Username for the initial admin account. Ignored once an admin exists in the database. |
-| `ADMIN_PASSWORD` | Yes (first boot) | Password for the initial admin account (plain text; hashed with bcrypt before storage). Ignored once an admin exists. Alternatively, set `ADMIN_PASSWORD_HASH` with a pre-hashed bcrypt string. |
+| `ADMIN_PASSWORD` | Yes (first boot) | Password for the initial admin account (plain text; hashed with bcrypt before storage). Ignored once an admin exists, and removed from the process environment after startup. Prefer `ADMIN_PASSWORD_HASH`, a pre-hashed bcrypt string, so the plain password never sits in the stack definition; once the admin exists, you can delete either variable. |
 | `ADMIN_EMAIL` | No | Email address for the initial admin account (defaults to `{ADMIN_USERNAME}@localhost` if unset). |
 | `SECRET_KEY` | Yes | A long random string used to sign session cookies. Generate with e.g. `python -c "import secrets; print(secrets.token_hex(32))"`. Changing this value invalidates all active sessions. **Required:** the app refuses to start if it is unset, a published placeholder, or shorter than 32 characters. |
 | `SMTP_PASSWORD` | Yes, to send email | The SMTP account password. **Container env var only** — never written to disk, never shown or editable in the UI. See [Secrets](#secrets). |
@@ -18,7 +19,10 @@ Environment variables, the per-type source field reference, and how secrets are 
 | `RUN_CRON` | No (default `0 7 * * *`) | Cron expression (5 fields: `min hour dom month dow`) controlling when the daily scrape runs. `0 7 * * *` means 07:00 every day in `TZ`. See [crontab.guru](https://crontab.guru) for reference. |
 | `TZ` | No (default `UTC`) | Timezone the scheduler and `RUN_CRON` are interpreted in. |
 | `PUBLIC_BASE_URL` | Yes, for password-reset emails | The site's canonical public URL (e.g. `https://jobs.example.com`). Password-reset links are built from it — without it, account-recovery emails are not sent. Also used for invite links and the digest's "View all jobs" link. If it starts with `https://`, the session cookie is marked `Secure`, so sign in through that URL rather than plain `http://host:port`. |
-| `ALLOWED_HOSTS` | No | Comma-separated hostnames the app will serve (e.g. `jobs.example.com,localhost`). Requests with a non-matching `Host` header get a 400. Include `localhost` so Docker's internal healthcheck keeps working. When unset, all hosts are accepted. |
+| `ALLOWED_HOSTS` | No | Comma-separated hostnames the app will serve (e.g. `jobs.example.com,localhost`). Requests with a non-matching `Host` header get a 400. When unset, it defaults to `PUBLIC_BASE_URL`'s host plus `localhost` and `127.0.0.1` (for Docker's healthcheck), so opening the app by bare IP stops working once `PUBLIC_BASE_URL` is set — add the IP here if you need it. With neither set, all hosts are accepted. |
+| `SESSION_IDLE_HOURS` | No (default off) | Sign out a browser that hasn't been used for this many hours (e.g. `12`). Sessions always end after 7 days, on sign-out, and on a password change; this adds an inactivity limit. |
+| `BIND_ADDRESS` | No (default `127.0.0.1`) | Compose only: the host interface port `32600` is published on. The loopback default keeps the plain-HTTP port off the LAN; set it to the host's LAN IP (or `0.0.0.0`) when the reverse proxy runs on another machine, and firewall the port to the proxy. See [deployment](deployment.md#behind-a-reverse-proxy). |
+| `MEM_LIMIT` | No (default `2g`) | Compose only: the app container's memory limit. |
 | `CHROMIUM_SANDBOX` | No | Set to `1` to enable Chromium's OS-level sandbox inside the container. Requires unprivileged user namespaces on the host (see [SECURITY.md](../SECURITY.md)). Leave unset (the default) when unsure. |
 | `GA_MEASUREMENT_ID` | No | A GA4 Measurement ID (format `G-XXXXXXXXXX`) to enable Google Analytics page-view tracking. Without it, no `gtag.js` script is loaded and the CSP stays locked down to just this site. |
 | `CARTO_API_KEY` | No | A CARTO basemaps API key, appended to `/jobs/map` tile requests as `?key=`. When unset, the map uses CARTO's free public basemaps endpoint. |

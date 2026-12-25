@@ -297,3 +297,79 @@ def test_wait_message_rounds_up_and_pluralizes():
     assert ratelimit.wait_message(60) == "Try again in 1 minute."
     assert ratelimit.wait_message(61) == "Try again in 2 minutes."
     assert ratelimit.wait_message(900) == "Try again in 15 minutes."
+
+
+# ---------------------------------------------------------------------------
+# #331 — IPv6 /64 grouping, peek/record, bounded bucket memory
+# ---------------------------------------------------------------------------
+
+
+def test_client_key_groups_ipv6_by_64():
+    a = ratelimit.client_key("2001:db8:1:2:aaaa::1")
+    b = ratelimit.client_key("2001:db8:1:2:ffff:ffff:ffff:ffff")
+    assert a == b == "2001:db8:1:2::/64"
+
+
+def test_client_key_keeps_distinct_ipv6_64s_apart():
+    assert ratelimit.client_key("2001:db8:1:2::1") != ratelimit.client_key("2001:db8:1:3::1")
+
+
+def test_client_key_leaves_ipv4_and_garbage_unchanged():
+    assert ratelimit.client_key("203.0.113.9") == "203.0.113.9"
+    assert ratelimit.client_key("unknown") == "unknown"
+
+
+def test_client_key_unwraps_ipv4_mapped_ipv6():
+    assert ratelimit.client_key("::ffff:203.0.113.9") == "203.0.113.9"
+
+
+def test_retry_after_shares_one_bucket_across_an_ipv6_64(monkeypatch):
+    monkeypatch.setattr(ratelimit, "_TRUSTED_PROXIES", ratelimit.parse_trusted_proxies(""))
+    for i in range(3):
+        assert ratelimit.retry_after(_mock_request(f"2001:db8::{i + 1}"), "login", 3, 60) == 0
+    # A fourth address in the same /64 is already over the limit.
+    assert ratelimit.retry_after(_mock_request("2001:db8::ffff"), "login", 3, 60) > 0
+
+
+def test_peek_does_not_record_an_attempt():
+    for _ in range(10):
+        assert ratelimit.peek("k", 2, 60) == 0
+    assert ratelimit.hit("k", 2, 60) == 0
+
+
+def test_record_counts_toward_peek():
+    ratelimit.record("k", 60)
+    ratelimit.record("k", 60)
+    assert ratelimit.peek("k", 2, 60) > 0
+    assert ratelimit.peek("k", 3, 60) == 0
+
+
+def test_expired_bucket_key_is_dropped(monkeypatch):
+    clock = [1000.0]
+    monkeypatch.setattr(ratelimit, "monotonic", lambda: clock[0])
+    ratelimit.hit("gone", 5, 60)
+    clock[0] += 61
+    ratelimit.hit("gone", 5, 60)  # prunes the old entry, records a new one
+    clock[0] += 61
+    assert ratelimit.peek("gone", 5, 60) == 0
+    assert "gone" not in ratelimit._buckets
+
+
+def test_sweep_drops_keys_that_are_never_revisited(monkeypatch):
+    clock = [1000.0]
+    monkeypatch.setattr(ratelimit, "monotonic", lambda: clock[0])
+    for i in range(500):
+        ratelimit.hit(f"ip-{i}", 5, 60)
+    clock[0] += ratelimit._MAX_WINDOW_S + 1
+    for i in range(ratelimit._SWEEP_EVERY):
+        ratelimit.hit(f"new-{i}", 5, 60)
+    assert not any(k.startswith("ip-") for k in ratelimit._buckets)
+
+
+def test_bucket_count_is_capped(monkeypatch):
+    monkeypatch.setattr(ratelimit, "_MAX_KEYS", 100)
+    for i in range(1000):
+        ratelimit.hit(f"flood-{i}", 5, 60)
+    assert len(ratelimit._buckets) <= 100
+    # The newest keys survive eviction, so a live attacker's own bucket holds.
+    assert "flood-999" in ratelimit._buckets

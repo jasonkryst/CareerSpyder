@@ -975,6 +975,9 @@ def test_run_completes_when_smtp_certificate_is_rejected(monkeypatch, caplog):
         monkeypatch.setattr(scheduler.digest, "build_digest", lambda *a, **k: Digest("s", "<p>b</p>"))
         monkeypatch.setattr(scheduler.db, "get_admin_smtp_settings", lambda conn: {
             "smtp_host": "smtp.test", "smtp_port": 587, "smtp_user": "u", "email_from": "f@x.test"})
+        # An admin owner, so recipient verification (#335) leaves the list as is.
+        monkeypatch.setattr(scheduler.db, "get_user_by_id", lambda conn, uid: {
+            "id": uid, "email": "u1@x.test", "role": "admin"})
 
         def reject(*a, **k):
             raise ssl.SSLCertVerificationError("certificate verify failed: self-signed certificate")

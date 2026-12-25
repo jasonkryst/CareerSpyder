@@ -32,4 +32,18 @@
   <button type="submit" class="btn btn-primary">Update password</button>
 </div>
 </form>
+
+<form method="post" action="/settings/account/sessions/revoke-others">
+<div class="card">
+  <fieldset>
+    <legend>Signed-in devices</legend>
+    {% set n = other_sessions or 0 %}
+    <p>You're signed in on this device{% if n %} and {{ n }} other{% if n != 1 %}s{% endif %}{% endif %}.
+    Signing out elsewhere ends those sessions immediately; this one stays signed in.</p>
+  </fieldset>
+</div>
+<div class="form-actions">
+  <button type="submit" class="btn"{% if not n %} disabled{% endif %}>Sign out of all other devices</button>
+</div>
+</form>
 {% endblock %}
