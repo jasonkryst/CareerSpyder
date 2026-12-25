@@ -14,6 +14,10 @@ jobs:
     permissions:
       contents: read
       security-events: write
+    # Both compose files refuse to interpolate without POSTGRES_PASSWORD
+    # (#334), and `docker compose build` runs before .env is written.
+    env:
+      POSTGRES_PASSWORD: ci-postgres-password
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 

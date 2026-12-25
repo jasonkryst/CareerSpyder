@@ -89,6 +89,12 @@ class EgressProxy:
 
     def __exit__(self, *exc) -> None:
         self._stopped.set()
+        # On Linux, close() alone doesn't wake a thread blocked in accept(),
+        # and the socket keeps listening until it returns; shutdown() does.
+        try:
+            self._server.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
         self._server.close()
         with self._lock:
             for sock in list(self._open):
