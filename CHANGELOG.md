@@ -5,6 +5,12 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [2.5.1] — 2026-12-24
+
+### Changed
+
+- **Dependency updates.** Minimum versions raised for uvicorn (0.56.0), Playwright (1.66.0) and bcrypt (5.1.0), and for the dev tools httpx (0.29.0) and pytest-postgresql (11.0.0). The CodeQL actions (`init`, `analyze`, `upload-sarif`) move to v4.39.7 together; `init` and `analyze` must match, which is why their separate PRs failed. Combines Dependabot PRs #314–#318 and #322–#324.
+
 ## [2.5.0] — 2026-12-24
 
 A security hardening release that fixes every finding of the 2026-12-24 audit (#325–#335). **Everyone is signed out once when you upgrade**, because sessions are now recorded server-side. Before upgrading a compose or Portainer stack, check the deployment notes under Changed.
